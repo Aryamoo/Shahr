@@ -1,0 +1,392 @@
+{
+  "entities": {
+    "UserProfilePrivate": {
+      "title": "UserProfilePrivate",
+      "description": "Isolated PII storage for right-to-be-forgotten compliance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "fullName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "fullName", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public citizen profile and synchronized wallet state without PII.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["citizen", "mayor", "leader"] },
+        "villageId": { "type": "string" },
+        "coins": { "type": "integer" },
+        "score": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "energy": { "type": "integer" },
+        "wheat": { "type": "integer" },
+        "saffron": { "type": "integer" },
+        "olive": { "type": "integer" },
+        "pomegranate": { "type": "integer" },
+        "houseLevel": { "type": "integer" },
+        "accountStatus": { "type": "string", "enum": ["active", "muted", "banned"] },
+        "mutedUntilMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "role", "villageId", "coins", "score", "xp", "energy", "wheat", "saffron", "olive", "pomegranate", "houseLevel", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "Village": {
+      "title": "Village",
+      "description": "Village metadata, authoritative leader/mayor IDs, environment, budget and rules.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "leaderId": { "type": "string" },
+        "mayorId": { "type": "string" },
+        "biome": { "type": "string", "enum": ["zagros", "desert_oasis", "caspian_grove", "khorasan_plain"] },
+        "season": { "type": "string", "enum": ["spring", "summer", "autumn", "winter"] },
+        "weather": { "type": "string", "enum": ["sunny", "breezy", "rainy", "snowy", "dusty"] },
+        "budget": { "type": "integer" },
+        "publicPlotQuota": { "type": "integer" },
+        "publicPlotsAllocated": { "type": "integer" },
+        "taxRate": { "type": "integer" },
+        "rulesNote": { "type": "string" },
+        "stateVersion": { "type": "integer" },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "name", "code", "leaderId", "mayorId", "biome", "season", "weather", "budget", "publicPlotQuota", "publicPlotsAllocated", "taxRate", "rulesNote", "stateVersion", "memberCount", "createdAt", "updatedAt"]
+    },
+    "Plot": {
+      "title": "Plot",
+      "description": "Grid plot inside a village with deterministic key plot_X_Y preventing overlap.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "gridX": { "type": "integer" },
+        "gridY": { "type": "integer" },
+        "ownerId": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "status": { "type": "string", "enum": ["empty_public", "owned"] },
+        "landLevel": { "type": "integer" },
+        "cropType": { "type": "string", "enum": ["none", "wheat", "saffron", "olive", "pomegranate"] },
+        "plantedAtMs": { "type": "integer" },
+        "readyAtMs": { "type": "integer" },
+        "watered": { "type": "boolean" },
+        "houseLevel": { "type": "integer" },
+        "priceCoins": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "gridX", "gridY", "ownerId", "ownerName", "status", "landLevel", "cropType", "plantedAtMs", "readyAtMs", "watered", "houseLevel", "priceCoins", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable append-only economy ledger entry keyed by idempotencyKey.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "actorId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "entryType": { "type": "string" },
+        "coinsDelta": { "type": "integer" },
+        "scoreDelta": { "type": "integer" },
+        "budgetDelta": { "type": "integer" },
+        "reason": { "type": "string" },
+        "correlationId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "idempotencyKey", "actorId", "targetUserId", "entryType", "coinsDelta", "scoreDelta", "budgetDelta", "reason", "correlationId", "createdAt"]
+    },
+    "EventLog": {
+      "title": "EventLog",
+      "description": "Immutable append-only ML-ready event sourcing record.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "eventType": { "type": "string" },
+        "occurredAt": { "type": "string", "format": "date-time" },
+        "actorId": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["citizen", "mayor", "leader", "system"] },
+        "villageId": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "action": { "type": "string" },
+        "actionParams": { "type": "object" },
+        "stateBefore": { "type": "object" },
+        "stateAfter": { "type": "object" },
+        "context": { "type": "object" },
+        "outcome": { "type": "string", "enum": ["success", "failure", "rejected"] },
+        "outcomeReason": { "type": "string" },
+        "rewards": { "type": "object" },
+        "cost": { "type": "object" },
+        "sessionId": { "type": "string" },
+        "deviceInfo": { "type": "string" },
+        "correlationId": { "type": "string" },
+        "causationId": { "type": "string" },
+        "schemaVersion": { "type": "string" },
+        "source": { "type": "string", "enum": ["client", "server", "admin_panel"] },
+        "semanticLabel": { "type": "string" },
+        "rewardSignal": { "type": "number" }
+      },
+      "required": ["eventId", "eventType", "occurredAt", "actorId", "actorRole", "villageId", "entityType", "entityId", "action", "actionParams", "stateBefore", "stateAfter", "context", "outcome", "outcomeReason", "rewards", "cost", "sessionId", "deviceInfo", "correlationId", "causationId", "schemaVersion", "source", "semanticLabel", "rewardSignal"]
+    },
+    "RewardLedger": {
+      "title": "RewardLedger",
+      "description": "Immutable numeric ML reward signal breakdown.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "villageId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "economicReward": { "type": "number" },
+        "socialReward": { "type": "number" },
+        "growthReward": { "type": "number" },
+        "totalReward": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "villageId", "actorId", "economicReward", "socialReward", "growthReward", "totalReward", "createdAt"]
+    },
+    "StateSnapshot": {
+      "title": "StateSnapshot",
+      "description": "Immutable periodic snapshot of village state for fast replay and RL simulation.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "stateVersion": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "season": { "type": "string" },
+        "weather": { "type": "string" },
+        "budget": { "type": "integer" },
+        "memberCount": { "type": "integer" },
+        "ownedPlotCount": { "type": "integer" },
+        "totalCoins": { "type": "integer" },
+        "totalScore": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "stateVersion", "createdBy", "season", "weather", "budget", "memberCount", "ownedPlotCount", "totalCoins", "totalScore", "createdAt"]
+    },
+    "DecisionTrace": {
+      "title": "DecisionTrace",
+      "description": "Immutable decision chain link grouped by correlationId.",
+      "type": "object",
+      "properties": {
+        "correlationId": { "type": "string" },
+        "causationId": { "type": "string" },
+        "eventId": { "type": "string" },
+        "villageId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "eventType": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["correlationId", "causationId", "eventId", "villageId", "actorId", "eventType", "createdAt"]
+    },
+    "MLDatasetExport": {
+      "title": "MLDatasetExport",
+      "description": "Immutable audit record for each anonymized ML dataset export.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "exportedBy": { "type": "string" },
+        "format": { "type": "string", "enum": ["jsonl", "csv"] },
+        "rowCount": { "type": "integer" },
+        "roleFilter": { "type": "string" },
+        "eventTypeFilter": { "type": "string" },
+        "anonymized": { "type": "boolean" },
+        "schemaVersion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "exportedBy", "format", "rowCount", "roleFilter", "eventTypeFilter", "anonymized", "schemaVersion", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail for sensitive leader and mayor actions.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "twoFactorConfirmed": { "type": "boolean" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "actorId", "actorRole", "action", "targetId", "reason", "twoFactorConfirmed", "details", "createdAt"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Immutable record of role appointments and revocations.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "previousRole": { "type": "string" },
+        "newRole": { "type": "string" },
+        "assignedBy": { "type": "string" },
+        "reason": { "type": "string" },
+        "twoFactorConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "targetUserId", "previousRole", "newRole", "assignedBy", "reason", "twoFactorConfirmed", "createdAt"]
+    },
+    "VillageEvent": {
+      "title": "VillageEvent",
+      "description": "Competition or festival organized by mayor or leader.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "eventCategory": { "type": "string", "enum": ["competition", "festival", "community_quest"] },
+        "rewardCoins": { "type": "integer" },
+        "rewardScore": { "type": "integer" },
+        "entryFee": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "closed"] },
+        "participantCount": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "title", "description", "eventCategory", "rewardCoins", "rewardScore", "entryFee", "status", "participantCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Lottery": {
+      "title": "Lottery",
+      "description": "Auditable village lottery drawn with recorded seed.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "title": { "type": "string" },
+        "prizeCoins": { "type": "integer" },
+        "ticketPrice": { "type": "integer" },
+        "status": { "type": "string", "enum": ["open", "drawn"] },
+        "ticketCount": { "type": "integer" },
+        "winnerId": { "type": "string" },
+        "winnerName": { "type": "string" },
+        "drawSeed": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "title", "prizeCoins", "ticketPrice", "status", "ticketCount", "winnerId", "winnerName", "drawSeed", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Community vote proposal for mayor election or projects.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "proposalType": { "type": "string", "enum": ["project", "mayor_election", "policy"] },
+        "votesYes": { "type": "integer" },
+        "votesNo": { "type": "integer" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "title", "description", "proposalType", "votesYes", "votesNo", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Punishment": {
+      "title": "Punishment",
+      "description": "Moderation penalty with mandatory reason, duration, and appeal.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetName": { "type": "string" },
+        "issuedBy": { "type": "string" },
+        "issuedByRole": { "type": "string", "enum": ["mayor", "leader"] },
+        "punishmentType": { "type": "string", "enum": ["fine", "temp_mute", "temp_restriction", "permanent_ban"] },
+        "durationHours": { "type": "integer" },
+        "fineCoins": { "type": "integer" },
+        "reason": { "type": "string" },
+        "appealText": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "appealed", "resolved", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "targetUserId", "targetName", "issuedBy", "issuedByRole", "punishmentType", "durationHours", "fineCoins", "reason", "appealText", "status", "createdAt", "updatedAt"]
+    },
+    "CitizenRequest": {
+      "title": "CitizenRequest",
+      "description": "Citizen request for plot allocation, aid, or events.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "requesterId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["public_plot", "aid", "festival_idea"] },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "requesterId", "requesterName", "requestType", "description", "status", "reviewNote", "reviewedBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Village social chat message.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "senderId", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Village-wide or personal notification.",
+      "type": "object",
+      "properties": {
+        "villageId": { "type": "string" },
+        "recipientId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string" },
+        "readFlag": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["villageId", "recipientId", "title", "body", "category", "readFlag", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/userProfilesPrivate/{userId}": { "schema": { "$ref": "#/entities/UserProfilePrivate" }, "description": "Isolated PII storage" },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public citizen profile & wallet" },
+    "/villages/{villageId}": { "schema": { "$ref": "#/entities/Village" }, "description": "Village metadata and roles" },
+    "/villages/{villageId}/plots/{plotId}": { "schema": { "$ref": "#/entities/Plot" }, "description": "Grid plots & farms/houses" },
+    "/villages/{villageId}/ledgerEntries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Append-only economy ledger" },
+    "/villages/{villageId}/eventLog/{eventId}": { "schema": { "$ref": "#/entities/EventLog" }, "description": "Append-only ML event store" },
+    "/villages/{villageId}/rewardLedger/{rewardId}": { "schema": { "$ref": "#/entities/RewardLedger" }, "description": "Append-only ML reward signals" },
+    "/villages/{villageId}/stateSnapshots/{snapshotId}": { "schema": { "$ref": "#/entities/StateSnapshot" }, "description": "Append-only village snapshots" },
+    "/villages/{villageId}/decisionTraces/{traceId}": { "schema": { "$ref": "#/entities/DecisionTrace" }, "description": "Append-only decision traces" },
+    "/villages/{villageId}/mlDatasetExports/{exportId}": { "schema": { "$ref": "#/entities/MLDatasetExport" }, "description": "Append-only export audit log" },
+    "/villages/{villageId}/auditLogs/{auditId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only admin audit log" },
+    "/villages/{villageId}/roleAssignments/{assignmentId}": { "schema": { "$ref": "#/entities/RoleAssignment" }, "description": "Append-only role assignment log" },
+    "/villages/{villageId}/events/{eventId}": { "schema": { "$ref": "#/entities/VillageEvent" }, "description": "Competitions and festivals" },
+    "/villages/{villageId}/eventEntries/{entryId}": { "schema": { "type": "object" }, "description": "Event participation entries" },
+    "/villages/{villageId}/lotteries/{lotteryId}": { "schema": { "$ref": "#/entities/Lottery" }, "description": "Auditable village lotteries" },
+    "/villages/{villageId}/lotteryTickets/{ticketId}": { "schema": { "type": "object" }, "description": "Lottery tickets" },
+    "/villages/{villageId}/proposals/{proposalId}": { "schema": { "$ref": "#/entities/Proposal" }, "description": "Voting proposals" },
+    "/villages/{villageId}/votes/{voteId}": { "schema": { "type": "object" }, "description": "Immutable proposal votes" },
+    "/villages/{villageId}/punishments/{punishmentId}": { "schema": { "$ref": "#/entities/Punishment" }, "description": "Moderation punishments & appeals" },
+    "/villages/{villageId}/requests/{requestId}": { "schema": { "$ref": "#/entities/CitizenRequest" }, "description": "Citizen requests" },
+    "/villages/{villageId}/chatMessages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Village chat messages" },
+    "/villages/{villageId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Village notifications" }
+  }
+}

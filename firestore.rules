@@ -1,0 +1,741 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function myUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function myVillageId() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? myUserDoc().villageId
+        : '';
+    }
+
+    function isVillageMember(villageId) {
+      return isSignedIn() && villageId is string && villageId.size() > 0 && myVillageId() == villageId;
+    }
+
+    function villageDoc(villageId) {
+      return get(/databases/$(database)/documents/villages/$(villageId)).data;
+    }
+
+    function isLeader(villageId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/villages/$(villageId)) &&
+        villageDoc(villageId).leaderId == request.auth.uid;
+    }
+
+    function isLeaderAfter(villageId) {
+      return isSignedIn() &&
+        villageId is string && villageId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/villages/$(villageId)) &&
+        getAfter(/databases/$(database)/documents/villages/$(villageId)).data.leaderId == request.auth.uid;
+    }
+
+    function isMayor(villageId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/villages/$(villageId)) &&
+        villageDoc(villageId).mayorId == request.auth.uid;
+    }
+
+    function isMayorOrLeader(villageId) {
+      return isLeader(villageId) || isMayor(villageId);
+    }
+
+    function notBanned() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        myUserDoc().accountStatus != 'banned';
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfilePrivate(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        isShortString(data.email, 3, 200) &&
+        isShortString(data.fullName, 1, 120) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+        isShortString(data.displayName, 1, 60) &&
+        data.role in ['citizen', 'mayor', 'leader'] &&
+        data.villageId is string && data.villageId.size() <= 128 &&
+        data.coins is int && data.coins >= 0 && data.coins <= 100000000 &&
+        data.score is int && data.score >= 0 && data.score <= 100000000 &&
+        data.xp is int && data.xp >= 0 && data.xp <= 100000000 &&
+        data.energy is int && data.energy >= 0 && data.energy <= 500 &&
+        data.wheat is int && data.wheat >= 0 && data.wheat <= 1000000 &&
+        data.saffron is int && data.saffron >= 0 && data.saffron <= 1000000 &&
+        data.olive is int && data.olive >= 0 && data.olive <= 1000000 &&
+        data.pomegranate is int && data.pomegranate >= 0 && data.pomegranate <= 1000000 &&
+        data.houseLevel is int && data.houseLevel >= 1 && data.houseLevel <= 20 &&
+        data.accountStatus in ['active', 'muted', 'banned'] &&
+        (!('mutedUntilMs' in data) || (data.mutedUntilMs is int && data.mutedUntilMs >= 0)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVillage(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.name, 2, 80) &&
+        isShortString(data.code, 4, 24) &&
+        isShortString(data.leaderId, 1, 128) &&
+        data.mayorId is string && data.mayorId.size() <= 128 &&
+        data.biome in ['zagros', 'desert_oasis', 'caspian_grove', 'khorasan_plain'] &&
+        data.season in ['spring', 'summer', 'autumn', 'winter'] &&
+        data.weather in ['sunny', 'breezy', 'rainy', 'snowy', 'dusty'] &&
+        data.budget is int && data.budget >= 0 && data.budget <= 100000000 &&
+        data.publicPlotQuota is int && data.publicPlotQuota >= 0 && data.publicPlotQuota <= 100 &&
+        data.publicPlotsAllocated is int && data.publicPlotsAllocated >= 0 && data.publicPlotsAllocated <= 100 &&
+        data.taxRate is int && data.taxRate >= 0 && data.taxRate <= 50 &&
+        data.rulesNote is string && data.rulesNote.size() <= 500 &&
+        data.stateVersion is int && data.stateVersion >= 1 &&
+        data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 100000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPlot(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        data.gridX is int && data.gridX >= 0 && data.gridX <= 20 &&
+        data.gridY is int && data.gridY >= 0 && data.gridY <= 20 &&
+        data.ownerId is string && data.ownerId.size() <= 128 &&
+        data.ownerName is string && data.ownerName.size() <= 60 &&
+        data.status in ['empty_public', 'owned'] &&
+        data.landLevel is int && data.landLevel >= 1 && data.landLevel <= 10 &&
+        data.cropType in ['none', 'wheat', 'saffron', 'olive', 'pomegranate'] &&
+        data.plantedAtMs is int && data.plantedAtMs >= 0 &&
+        data.readyAtMs is int && data.readyAtMs >= 0 &&
+        data.watered is bool &&
+        data.houseLevel is int && data.houseLevel >= 0 && data.houseLevel <= 20 &&
+        data.priceCoins is int && data.priceCoins >= 0 && data.priceCoins <= 1000000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLedgerEntry(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.idempotencyKey, 1, 128) &&
+        isShortString(data.actorId, 1, 128) &&
+        data.targetUserId is string && data.targetUserId.size() <= 128 &&
+        isShortString(data.entryType, 2, 60) &&
+        data.coinsDelta is int &&
+        data.scoreDelta is int &&
+        data.budgetDelta is int &&
+        isShortString(data.reason, 1, 300) &&
+        isShortString(data.correlationId, 1, 128) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidEventLog(data) {
+      return isShortString(data.eventId, 1, 128) &&
+        isShortString(data.eventType, 3, 80) &&
+        isValidTimestamp(data.occurredAt) &&
+        isShortString(data.actorId, 1, 128) &&
+        data.actorRole in ['citizen', 'mayor', 'leader', 'system'] &&
+        isShortString(data.villageId, 1, 128) &&
+        isShortString(data.entityType, 2, 60) &&
+        isShortString(data.entityId, 1, 128) &&
+        isShortString(data.action, 2, 80) &&
+        data.actionParams is map &&
+        data.stateBefore is map &&
+        data.stateAfter is map &&
+        data.context is map &&
+        data.outcome in ['success', 'failure', 'rejected'] &&
+        data.outcomeReason is string && data.outcomeReason.size() <= 300 &&
+        data.rewards is map &&
+        data.cost is map &&
+        isShortString(data.sessionId, 1, 128) &&
+        isShortString(data.deviceInfo, 1, 160) &&
+        isShortString(data.correlationId, 1, 128) &&
+        data.causationId is string && data.causationId.size() <= 128 &&
+        isShortString(data.schemaVersion, 1, 20) &&
+        data.source in ['client', 'server', 'admin_panel'] &&
+        isShortString(data.semanticLabel, 2, 80) &&
+        (data.rewardSignal is int || data.rewardSignal is float);
+    }
+
+    function isValidRewardLedger(data) {
+      return isShortString(data.eventId, 1, 128) &&
+        isShortString(data.villageId, 1, 128) &&
+        isShortString(data.actorId, 1, 128) &&
+        (data.economicReward is int || data.economicReward is float) &&
+        (data.socialReward is int || data.socialReward is float) &&
+        (data.growthReward is int || data.growthReward is float) &&
+        (data.totalReward is int || data.totalReward is float) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidStateSnapshot(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        data.stateVersion is int && data.stateVersion >= 1 &&
+        isShortString(data.createdBy, 1, 128) &&
+        isShortString(data.season, 2, 30) &&
+        isShortString(data.weather, 2, 30) &&
+        data.budget is int && data.budget >= 0 &&
+        data.memberCount is int && data.memberCount >= 0 &&
+        data.ownedPlotCount is int && data.ownedPlotCount >= 0 &&
+        data.totalCoins is int && data.totalCoins >= 0 &&
+        data.totalScore is int && data.totalScore >= 0 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDecisionTrace(data) {
+      return isShortString(data.correlationId, 1, 128) &&
+        data.causationId is string && data.causationId.size() <= 128 &&
+        isShortString(data.eventId, 1, 128) &&
+        isShortString(data.villageId, 1, 128) &&
+        isShortString(data.actorId, 1, 128) &&
+        isShortString(data.eventType, 3, 80) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMlExport(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.exportedBy, 1, 128) &&
+        data.format in ['jsonl', 'csv'] &&
+        data.rowCount is int && data.rowCount >= 0 &&
+        data.roleFilter is string && data.roleFilter.size() <= 40 &&
+        data.eventTypeFilter is string && data.eventTypeFilter.size() <= 80 &&
+        data.anonymized == true &&
+        isShortString(data.schemaVersion, 1, 20) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAuditLog(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.actorId, 1, 128) &&
+        data.actorRole in ['mayor', 'leader'] &&
+        isShortString(data.action, 2, 80) &&
+        isShortString(data.targetId, 1, 128) &&
+        isShortString(data.reason, 2, 300) &&
+        data.twoFactorConfirmed is bool &&
+        data.details is string && data.details.size() <= 600 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidRoleAssignment(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.targetUserId, 1, 128) &&
+        data.previousRole in ['citizen', 'mayor', 'leader'] &&
+        data.newRole in ['citizen', 'mayor', 'leader'] &&
+        isShortString(data.assignedBy, 1, 128) &&
+        isShortString(data.reason, 2, 300) &&
+        data.twoFactorConfirmed == true &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidVillageEvent(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.title, 2, 100) &&
+        isShortString(data.description, 2, 400) &&
+        data.eventCategory in ['competition', 'festival', 'community_quest'] &&
+        data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
+        data.rewardScore is int && data.rewardScore >= 0 && data.rewardScore <= 100000 &&
+        data.entryFee is int && data.entryFee >= 0 && data.entryFee <= 10000 &&
+        data.status in ['active', 'closed'] &&
+        data.participantCount is int && data.participantCount >= 0 &&
+        isShortString(data.createdBy, 1, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLottery(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.title, 2, 100) &&
+        data.prizeCoins is int && data.prizeCoins >= 0 && data.prizeCoins <= 1000000 &&
+        data.ticketPrice is int && data.ticketPrice >= 0 && data.ticketPrice <= 10000 &&
+        data.status in ['open', 'drawn'] &&
+        data.ticketCount is int && data.ticketCount >= 0 &&
+        data.winnerId is string && data.winnerId.size() <= 128 &&
+        data.winnerName is string && data.winnerName.size() <= 60 &&
+        data.drawSeed is string && data.drawSeed.size() <= 160 &&
+        isShortString(data.createdBy, 1, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidProposal(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.title, 2, 100) &&
+        isShortString(data.description, 2, 400) &&
+        data.proposalType in ['project', 'mayor_election', 'policy'] &&
+        data.votesYes is int && data.votesYes >= 0 &&
+        data.votesNo is int && data.votesNo >= 0 &&
+        data.status in ['open', 'closed'] &&
+        isShortString(data.createdBy, 1, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPunishment(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.targetUserId, 1, 128) &&
+        isShortString(data.targetName, 1, 60) &&
+        isShortString(data.issuedBy, 1, 128) &&
+        data.issuedByRole in ['mayor', 'leader'] &&
+        data.punishmentType in ['fine', 'temp_mute', 'temp_restriction', 'permanent_ban'] &&
+        data.durationHours is int && data.durationHours >= 0 && data.durationHours <= 87600 &&
+        data.fineCoins is int && data.fineCoins >= 0 && data.fineCoins <= 100000 &&
+        isShortString(data.reason, 2, 300) &&
+        data.appealText is string && data.appealText.size() <= 400 &&
+        data.status in ['active', 'appealed', 'resolved', 'revoked'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRequest(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.requesterId, 1, 128) &&
+        isShortString(data.requesterName, 1, 60) &&
+        data.requestType in ['public_plot', 'aid', 'festival_idea'] &&
+        isShortString(data.description, 2, 400) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.reviewNote is string && data.reviewNote.size() <= 300 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.senderId, 1, 128) &&
+        isShortString(data.senderName, 1, 60) &&
+        data.senderRole in ['citizen', 'mayor', 'leader'] &&
+        isShortString(data.text, 1, 400) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return isShortString(data.villageId, 1, 128) &&
+        isShortString(data.recipientId, 1, 128) &&
+        isShortString(data.title, 1, 100) &&
+        isShortString(data.body, 1, 300) &&
+        isShortString(data.category, 2, 40) &&
+        data.readFlag is bool &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    // 1. Isolated PII (Owner only; supports Right to be Forgotten)
+    match /userProfilesPrivate/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'email', 'fullName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'fullName', 'createdAt', 'updatedAt']) &&
+        isValidUserProfilePrivate(incoming());
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfilePrivate(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'fullName', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // 2. Public User Profiles & Synchronized Wallet (Zero-PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || existing().villageId == myVillageId());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.villageId == myVillageId());
+
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().role == 'citizen' &&
+        incoming().accountStatus == 'active' &&
+        incoming().coins == 250 &&
+        incoming().score == 0 &&
+        incoming().xp == 0 &&
+        incoming().energy == 100 &&
+        incoming().houseLevel == 1 &&
+        incoming().keys().hasAll(['userId', 'displayName', 'role', 'villageId', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'houseLevel', 'accountStatus', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'role', 'villageId', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'houseLevel', 'accountStatus', 'mutedUntilMs', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          // Action A: Owner joins/updates own gameplay wallet (cannot escalate role or unban/unmute self)
+          (isOwner(userId) &&
+            existing().accountStatus != 'banned' &&
+            incoming().role == existing().role &&
+            incoming().accountStatus == existing().accountStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'villageId', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'houseLevel', 'updatedAt'])) ||
+          // Action B: Village founder transitions self to leader atomically with village creation
+          (isOwner(userId) &&
+            incoming().role == 'leader' &&
+            isLeaderAfter(incoming().villageId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'villageId', 'updatedAt'])) ||
+          // Action C: Leader grants resources, assigns role, or moderates account
+          (existing().villageId != '' && isLeader(existing().villageId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'accountStatus', 'mutedUntilMs', 'updatedAt'])) ||
+          // Action D: Mayor applies temporary mute or fine (cannot mint coins/score, change role, or permanently ban)
+          (existing().villageId != '' && isMayor(existing().villageId) &&
+            existing().role == 'citizen' &&
+            incoming().role == existing().role &&
+            incoming().accountStatus in ['active', 'muted'] &&
+            incoming().coins <= existing().coins &&
+            incoming().score == existing().score &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'accountStatus', 'mutedUntilMs', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // 3. Villages
+    match /villages/{villageId} {
+      allow get: if isValidId(villageId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.code is string && resource.data.code.size() >= 4;
+
+      allow create: if isValidId(villageId) && isSignedIn() && notBanned() &&
+        incoming().villageId == villageId &&
+        incoming().leaderId == request.auth.uid &&
+        incoming().keys().hasAll(['villageId', 'name', 'code', 'leaderId', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['villageId', 'name', 'code', 'leaderId', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'createdAt', 'updatedAt']) &&
+        isValidVillage(incoming());
+
+      allow update: if isValidId(villageId) && isSignedIn() && isValidVillage(incoming()) &&
+        incoming().villageId == existing().villageId &&
+        incoming().leaderId == existing().leaderId &&
+        incoming().createdAt == existing().createdAt && (
+          // Action A: Leader manages environment, rules, mayor, budget, quota
+          (isLeader(villageId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'updatedAt'])) ||
+          // Action B: Mayor manages budget and allocated public plots within quota
+          (isMayor(villageId) &&
+            incoming().publicPlotsAllocated <= existing().publicPlotQuota &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['budget', 'publicPlotsAllocated', 'stateVersion', 'updatedAt'])) ||
+          // Action C: Member joins or contributes tax/fees
+          (isVillageMember(villageId) && notBanned() &&
+            incoming().budget >= existing().budget &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['budget', 'memberCount', 'stateVersion', 'updatedAt'])) ||
+          // Action D: New member joining via village code increments memberCount
+          (notBanned() &&
+            incoming().memberCount == existing().memberCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'stateVersion', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      // 3a. Plots (deterministic plot_X_Y key guarantees zero overlap)
+      match /plots/{plotId} {
+        allow get: if isValidId(villageId) && isValidId(plotId) && isVillageMember(villageId);
+        allow list: if isVillageMember(villageId);
+
+        allow create: if isValidId(villageId) && isValidId(plotId) && isLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().keys().hasAll(['villageId', 'gridX', 'gridY', 'ownerId', 'ownerName', 'status', 'landLevel', 'cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'priceCoins', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['villageId', 'gridX', 'gridY', 'ownerId', 'ownerName', 'status', 'landLevel', 'cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'priceCoins', 'createdAt', 'updatedAt']) &&
+          isValidPlot(incoming());
+
+        allow update: if isValidId(villageId) && isValidId(plotId) && isVillageMember(villageId) && notBanned() &&
+          isValidPlot(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().gridX == existing().gridX &&
+          incoming().gridY == existing().gridY &&
+          incoming().createdAt == existing().createdAt && (
+            // Leader assigns plot
+            isLeader(villageId) ||
+            // Mayor allocates empty_public plot within quota
+            (isMayor(villageId) && existing().status == 'empty_public' && incoming().status == 'owned' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
+            // Citizen purchases empty_public plot
+            (existing().status == 'empty_public' && incoming().status == 'owned' && incoming().ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
+            // Plot owner farms or upgrades house
+            (existing().ownerId == request.auth.uid &&
+              incoming().ownerId == existing().ownerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'landLevel', 'updatedAt'])) ||
+            // Neighbor waters/helps owned plot with active crop
+            (existing().status == 'owned' && existing().ownerId != request.auth.uid && existing().cropType != 'none' &&
+              incoming().watered == true &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['watered', 'updatedAt']))
+          );
+
+        allow delete: if false;
+      }
+
+      // 3b. Economy Ledger (APPEND-ONLY, keyed by idempotencyKey)
+      match /ledgerEntries/{entryId} {
+        allow get: if isValidId(villageId) && isValidId(entryId) && isSignedIn() &&
+          (isMayorOrLeader(villageId) || existing().actorId == request.auth.uid || existing().targetUserId == request.auth.uid);
+        allow list: if isSignedIn() &&
+          (isMayorOrLeader(villageId) || resource.data.actorId == request.auth.uid || resource.data.targetUserId == request.auth.uid);
+        allow create: if isValidId(villageId) && isValidId(entryId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().idempotencyKey == entryId &&
+          incoming().actorId == request.auth.uid &&
+          incoming().keys().hasAll(['villageId', 'idempotencyKey', 'actorId', 'targetUserId', 'entryType', 'coinsDelta', 'scoreDelta', 'budgetDelta', 'reason', 'correlationId', 'createdAt']) &&
+          incoming().keys().hasOnly(['villageId', 'idempotencyKey', 'actorId', 'targetUserId', 'entryType', 'coinsDelta', 'scoreDelta', 'budgetDelta', 'reason', 'correlationId', 'createdAt']) &&
+          isValidLedgerEntry(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3c. ML Event Store (APPEND-ONLY, immutable)
+      match /eventLog/{eventId} {
+        allow get: if isValidId(villageId) && isValidId(eventId) && isSignedIn() &&
+          (isLeader(villageId) || existing().actorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+          (isLeader(villageId) || resource.data.actorId == request.auth.uid);
+        allow create: if isValidId(villageId) && isValidId(eventId) && isVillageMember(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().eventId == eventId &&
+          (incoming().actorId == request.auth.uid || incoming().actorRole == 'system') &&
+          incoming().keys().hasAll(['eventId', 'eventType', 'occurredAt', 'actorId', 'actorRole', 'villageId', 'entityType', 'entityId', 'action', 'actionParams', 'stateBefore', 'stateAfter', 'context', 'outcome', 'outcomeReason', 'rewards', 'cost', 'sessionId', 'deviceInfo', 'correlationId', 'causationId', 'schemaVersion', 'source', 'semanticLabel', 'rewardSignal']) &&
+          incoming().keys().hasOnly(['eventId', 'eventType', 'occurredAt', 'actorId', 'actorRole', 'villageId', 'entityType', 'entityId', 'action', 'actionParams', 'stateBefore', 'stateAfter', 'context', 'outcome', 'outcomeReason', 'rewards', 'cost', 'sessionId', 'deviceInfo', 'correlationId', 'causationId', 'schemaVersion', 'source', 'semanticLabel', 'rewardSignal']) &&
+          isValidEventLog(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3d. RewardLedger (APPEND-ONLY)
+      match /rewardLedger/{rewardId} {
+        allow get, list: if isSignedIn() && (isLeader(villageId) || resource.data.actorId == request.auth.uid);
+        allow create: if isValidId(villageId) && isValidId(rewardId) && isVillageMember(villageId) &&
+          incoming().villageId == villageId &&
+          isValidRewardLedger(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3e. StateSnapshots (APPEND-ONLY)
+      match /stateSnapshots/{snapshotId} {
+        allow get, list: if isLeader(villageId);
+        allow create: if isValidId(villageId) && isValidId(snapshotId) && isVillageMember(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().createdBy == request.auth.uid &&
+          isValidStateSnapshot(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3f. DecisionTraces (APPEND-ONLY)
+      match /decisionTraces/{traceId} {
+        allow get, list: if isLeader(villageId);
+        allow create: if isValidId(villageId) && isValidId(traceId) && isVillageMember(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().actorId == request.auth.uid &&
+          isValidDecisionTrace(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3g. ML Dataset Export Audit (Leader only, APPEND-ONLY)
+      match /mlDatasetExports/{exportId} {
+        allow get, list: if isLeader(villageId);
+        allow create: if isValidId(villageId) && isValidId(exportId) && isLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().exportedBy == request.auth.uid &&
+          isValidMlExport(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3h. Audit Logs (APPEND-ONLY)
+      match /auditLogs/{auditId} {
+        allow get, list: if isMayorOrLeader(villageId);
+        allow create: if isValidId(villageId) && isValidId(auditId) && isMayorOrLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().actorId == request.auth.uid &&
+          isValidAuditLog(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3i. Role Assignments (Leader only, APPEND-ONLY)
+      match /roleAssignments/{assignmentId} {
+        allow get, list: if isLeader(villageId);
+        allow create: if isValidId(villageId) && isValidId(assignmentId) && isLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().assignedBy == request.auth.uid &&
+          isValidRoleAssignment(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3j. Competitions & Festivals
+      match /events/{eventId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(eventId) && isMayorOrLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().createdBy == request.auth.uid &&
+          isValidVillageEvent(incoming());
+        allow update: if isValidId(villageId) && isValidId(eventId) && isVillageMember(villageId) && notBanned() &&
+          isValidVillageEvent(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().createdAt == existing().createdAt && (
+            (isMayorOrLeader(villageId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantCount', 'updatedAt'])) ||
+            (existing().status == 'active' && incoming().participantCount == existing().participantCount + 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['participantCount', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      match /eventEntries/{entryId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(entryId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().userId == request.auth.uid &&
+          isValidTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+
+      // 3k. Auditable Lotteries
+      match /lotteries/{lotteryId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(lotteryId) && isMayorOrLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().status == 'open' &&
+          isValidLottery(incoming());
+        allow update: if isValidId(villageId) && isValidId(lotteryId) && isVillageMember(villageId) && notBanned() &&
+          isValidLottery(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'open' && (
+            (isMayorOrLeader(villageId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerId', 'winnerName', 'drawSeed', 'updatedAt'])) ||
+            (incoming().ticketCount == existing().ticketCount + 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['ticketCount', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      match /lotteryTickets/{ticketId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(ticketId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().userId == request.auth.uid &&
+          isValidTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+
+      // 3l. Proposals & Votes
+      match /proposals/{proposalId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(proposalId) && isMayorOrLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().createdBy == request.auth.uid &&
+          isValidProposal(incoming());
+        allow update: if isValidId(villageId) && isValidId(proposalId) && isVillageMember(villageId) && notBanned() &&
+          isValidProposal(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'open' && (
+            isMayorOrLeader(villageId) ||
+            ((incoming().votesYes == existing().votesYes + 1 && incoming().votesNo == existing().votesNo ||
+              incoming().votesNo == existing().votesNo + 1 && incoming().votesYes == existing().votesYes) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['votesYes', 'votesNo', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      match /votes/{voteId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(voteId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().userId == request.auth.uid &&
+          incoming().choice in ['yes', 'no'] &&
+          isValidTimestamp(incoming().createdAt);
+        allow update, delete: if false;
+      }
+
+      // 3m. Moderation Punishments (Mayor cannot issue permanent_ban)
+      match /punishments/{punishmentId} {
+        allow get: if isValidId(villageId) && isValidId(punishmentId) && isSignedIn() &&
+          (isMayorOrLeader(villageId) || existing().targetUserId == request.auth.uid);
+        allow list: if isSignedIn() && (isMayorOrLeader(villageId) || resource.data.targetUserId == request.auth.uid);
+        allow create: if isValidId(villageId) && isValidId(punishmentId) && isMayorOrLeader(villageId) &&
+          incoming().villageId == villageId &&
+          incoming().issuedBy == request.auth.uid &&
+          (isLeader(villageId) || incoming().punishmentType != 'permanent_ban') &&
+          isValidPunishment(incoming());
+        allow update: if isValidId(villageId) && isValidId(punishmentId) && isSignedIn() &&
+          isValidPunishment(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().targetUserId == existing().targetUserId &&
+          incoming().createdAt == existing().createdAt && (
+            (isOwner(existing().targetUserId) && existing().status == 'active' &&
+              incoming().status == 'appealed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['appealText', 'status', 'updatedAt'])) ||
+            (isMayorOrLeader(villageId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+        allow delete: if false;
+      }
+
+      // 3n. Citizen Requests
+      match /requests/{requestId} {
+        allow get, list: if isSignedIn() && (isMayorOrLeader(villageId) || resource.data.requesterId == request.auth.uid);
+        allow create: if isValidId(villageId) && isValidId(requestId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().requesterId == request.auth.uid &&
+          incoming().status == 'pending' &&
+          isValidRequest(incoming());
+        allow update: if isValidId(villageId) && isValidId(requestId) && isMayorOrLeader(villageId) &&
+          isValidRequest(incoming()) &&
+          incoming().villageId == existing().villageId &&
+          incoming().requesterId == existing().requesterId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // 3o. Village Chat
+      match /chatMessages/{messageId} {
+        allow get, list: if isVillageMember(villageId);
+        allow create: if isValidId(villageId) && isValidId(messageId) && isVillageMember(villageId) && notBanned() &&
+          incoming().villageId == villageId &&
+          incoming().senderId == request.auth.uid &&
+          myUserDoc().accountStatus != 'muted' &&
+          isValidChatMessage(incoming());
+        allow update, delete: if false;
+      }
+
+      // 3p. Notifications
+      match /notifications/{notificationId} {
+        allow get, list: if isSignedIn() && isVillageMember(villageId) &&
+          (resource.data.recipientId == 'all' || resource.data.recipientId == request.auth.uid || isMayorOrLeader(villageId));
+        allow create: if isValidId(villageId) && isValidId(notificationId) && isVillageMember(villageId) &&
+          incoming().villageId == villageId &&
+          isValidNotification(incoming());
+        allow update: if isValidId(villageId) && isValidId(notificationId) && isSignedIn() &&
+          isValidNotification(incoming()) &&
+          existing().recipientId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readFlag']);
+        allow delete: if false;
+      }
+    }
+  }
+}

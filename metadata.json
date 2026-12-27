@@ -1,0 +1,6 @@
+{
+  "name": "شهریار",
+  "description": "بازی آنلاین اجتماعی-اقتصادی روستایی با معماری رویدادمحور، پنل شهروند، شهردار و رهبر، و خروجی دیتاست یادگیری ماشین.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
