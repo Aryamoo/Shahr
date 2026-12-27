@@ -61,11 +61,10 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null || LIC_STATUS=$?
           set -o pipefail
           echo "sdkmanager --licenses exit status: $LIC_STATUS"
-          ls -la "$SDK_DIR/licenses" || true
 
           # Pre-install required SDK components when available (non-fatal so Gradle can resolve exact versions)
           set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" > /dev/null || \
             echo "::warning::Pre-install of SDK 37 packages returned non-zero; Gradle will attempt automatic download."
           set -o pipefail
 
@@ -114,16 +113,55 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        id: build_apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          if ! ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --console=plain --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" > ci-logs/assemble.log 2>&1; then
+            echo "=== SHORT ERROR SUMMARY (Build Debug APK) ==="
+            {
+              echo "### Build Debug APK failed"
+              echo '```text'
+              grep -E '^(FAILURE:|> |\* What went wrong:|e: |Caused by:|Execution failed|.*FAILED$)' ci-logs/assemble.log | head -n 45 || tail -n 45 ci-logs/assemble.log
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tail -n 15 ci-logs/assemble.log
 
       - name: Upload Debug APK artifact
+        if: steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: shahryar-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-logs
+          if ! ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --console=plain --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" > ci-logs/test.log 2>&1; then
+            echo "=== SHORT ERROR SUMMARY (Run unit tests) ==="
+            {
+              echo "### Unit tests failed"
+              echo '```text'
+              grep -E '^(FAILURE:|> |\* What went wrong:|e: |Caused by:|Execution failed|.*FAILED$)' ci-logs/test.log | head -n 45 || tail -n 45 ci-logs/test.log
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tail -n 15 ci-logs/test.log
+
+      - name: Upload CI logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shahryar-ci-logs
+          path: ci-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
