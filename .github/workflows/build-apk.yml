@@ -76,13 +76,29 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify Firebase config presence
+      - name: Restore & verify Firebase config
         shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          set -euo pipefail
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            echo "Restoring app/google-services.json from secret GOOGLE_SERVICES_JSON_BASE64"
+            echo "$GOOGLE_SERVICES_JSON_B64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_JSON_RAW" ]; then
+            echo "Restoring app/google-services.json from secret GOOGLE_SERVICES_JSON"
+            printf '%s\n' "$GOOGLE_SERVICES_JSON_RAW" > app/google-services.json
+          fi
+
           if [ -f "app/google-services.json" ]; then
             echo "Found app/google-services.json"
+            if ! grep -q '"client_type": 3' app/google-services.json && ! grep -q '"client_type":3' app/google-services.json; then
+              echo "::warning::app/google-services.json has no web OAuth client (client_type: 3); Google Sign-In requires it."
+            fi
           else
-            echo "::warning::app/google-services.json is missing; Google Sign-In/Firestore will not work without it."
+            echo "::warning::app/google-services.json is missing; APK will build, but Google Sign-In/Firestore need this file via repo or GOOGLE_SERVICES_JSON secret."
+            echo "> **Warning:** \`app/google-services.json\` was not found. Add it as a GitHub secret (\`GOOGLE_SERVICES_JSON\` or \`GOOGLE_SERVICES_JSON_BASE64\`) so Google Sign-In & Firestore work in the APK." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Restore debug keystore
