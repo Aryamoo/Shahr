@@ -79,3 +79,28 @@ FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 
 - برای انتشار سه APK مجزا (`citizen`، `mayor`، `leader`) در خارج از این محیط، می‌توان سه `productFlavor` در Gradle تعریف کرد که از یک ماژول هسته مشترک (`:core`) استفاده کنند و هر کدام فقط ناوبری نقش خود را فعال نمایند.
 - برای مقیاس‌پذیری تولیدی و قرعه‌کشی/2FA کاملاً سمت سرور، می‌توان توابع حساس (`drawLottery`, `grantResources`, `TOTP 2FA`, صف غیرهمزمان ثبت رویداد) را به **Cloud Functions** یا سرور **NestJS + PostgreSQL + Redis** منتقل کرد و از همین اسکیمای رویدادها و اسکریپت `export_to_parquet.py` استفاده نمود.
+
+## ۶. راه‌اندازی پنل مدیریت کل وب و امنیت آنلاین
+
+### الف) تنظیم GitHub Secrets برای بیلد اندروید (APK)
+برای اینکه APK ساخته‌شده در GitHub Actions به‌صورت کامل به Firebase متصل شود، محتوای فایل `app/google-services.json` را در **Settings > Secrets and variables > Actions** با نام `GOOGLE_SERVICES_JSON` (یا نسخه Base64 آن با نام `GOOGLE_SERVICES_JSON_BASE64`) ذخیره کنید.
+
+### ب) اجرای محلی و استقرار پنل مدیریت کل (`web-admin/`)
+```bash
+cd web-admin
+cp .env.example .env
+# مقادیر عمومی وب Firebase را داخل .env قرار دهید
+npm install
+npm run dev
+```
+
+برای انتشار خودکار روی **GitHub Pages** (ورک‌فلوی `.github/workflows/deploy-web-admin.yml`):
+1. در تنظیمات مخزن GitHub، بخش **Pages** را روی **GitHub Actions** قرار دهید.
+2. مقادیر عمومی `VITE_FIREBASE_API_KEY`، `VITE_FIREBASE_AUTH_DOMAIN`، `VITE_FIREBASE_PROJECT_ID`، `VITE_FIREBASE_STORAGE_BUCKET`، `VITE_FIREBASE_MESSAGING_SENDER_ID`، `VITE_FIREBASE_APP_ID`، `VITE_FIRESTORE_DATABASE_ID` و `VITE_FIREBASE_APPCHECK_SITE_KEY` را در GitHub Secrets ثبت کنید.
+3. دامنه GitHub Pages (مثلاً `username.github.io`) را در **Firebase Console > Authentication > Settings > Authorized domains** اضافه کنید.
+
+### پ) فعال‌سازی کامل Firebase App Check
+1. **اندروید (Debug):** در اولین اجرا روی گوشی، توکن Debug را از Logcat بردارید و در **Firebase Console > App Check > Apps > Manage debug tokens** ثبت کنید.
+2. **وب:** یک کلید **reCAPTCHA Enterprise** بسازید، آن را به اپلیکیشن وب در App Check متصل کنید و کلید عمومی را در `VITE_FIREBASE_APPCHECK_SITE_KEY` قرار دهید.
+3. **Enforcement:** پس از تأیید ترافیک معتبر، در بخش **App Check > Cloud Firestore** حالت را از **Monitor** به **Enforce** تغییر دهید.
+

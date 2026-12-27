@@ -307,3 +307,229 @@ test("Future timestamp injection is rejected", async () => {
     })
   );
 });
+
+test("Anti-cheat: citizens cannot mint excessive coins, teleport villages, or jump house levels", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+
+  // Huge coin spike rejected
+  await assertFails(citizenDb.collection("users").doc(CITIZEN_UID).update({ coins: 50000, updatedAt: ts }));
+  // Valid harvest reward succeeds
+  await assertSucceeds(citizenDb.collection("users").doc(CITIZEN_UID).update({ coins: 340, score: 25, xp: 30, wheat: 5, updatedAt: ts }));
+  // Teleporting to another village rejected
+  await assertFails(citizenDb.collection("users").doc(CITIZEN_UID).update({ villageId: "other_village", updatedAt: ts }));
+  // Jumping house level by +5 rejected
+  await assertFails(citizenDb.collection("users").doc(CITIZEN_UID).update({ houseLevel: 6, updatedAt: ts }));
+});
+
+test("Anti-cheat: fake memberCount inflation, citizen broadcast, and actorRole spoofing are denied", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+
+  // Citizen cannot inflate memberCount directly
+  await assertFails(citizenDb.collection("villages").doc(VILLAGE_ID).update({ memberCount: 4, stateVersion: 2, updatedAt: ts }));
+  // Citizen cannot broadcast 'all' notification
+  await assertFails(
+    citizenDb.collection("villages").doc(VILLAGE_ID).collection("notifications").doc("ntf_fake").set({
+      villageId: VILLAGE_ID,
+      recipientId: "all",
+      title: "جعلی",
+      body: "اعلان جعلی",
+      category: "info",
+      readFlag: false,
+      createdAt: ts,
+    })
+  );
+  // Citizen cannot spoof leader actorRole in eventLog
+  await assertFails(
+    citizenDb.collection("villages").doc(VILLAGE_ID).collection("eventLog").doc("ev_spoof").set({
+      eventId: "ev_spoof",
+      eventType: "leader.grant.v1",
+      occurredAt: ts,
+      actorId: CITIZEN_UID,
+      actorRole: "leader",
+      villageId: VILLAGE_ID,
+      entityType: "user",
+      entityId: CITIZEN_UID,
+      action: "grant",
+      actionParams: {},
+      stateBefore: {},
+      stateAfter: {},
+      context: {},
+      outcome: "success",
+      outcomeReason: "ok",
+      rewards: {},
+      cost: {},
+      sessionId: "sess_1",
+      deviceInfo: "Android/API34",
+      correlationId: "corr_1",
+      causationId: "",
+      schemaVersion: "1.0",
+      source: "client",
+      semanticLabel: "spoof",
+      rewardSignal: 1.0,
+    })
+  );
+});
+
+test("Global Admin requires verified email; root admin manages allowlist and cross-village data", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+
+  const unverifiedRoot = testEnv.authenticatedContext("root_unv", {
+    email: "ariyaarmoon@gmail.com",
+    email_verified: false,
+  }).firestore();
+  await assertFails(unverifiedRoot.collection("systemConfig").doc("admins").get());
+  await assertFails(unverifiedRoot.collection("users").get());
+
+  const verifiedRoot = testEnv.authenticatedContext("root_ok", {
+    email: "ariyaarmoon@gmail.com",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(
+    verifiedRoot.collection("systemConfig").doc("admins").set({
+      adminEmails: ["co-admin@example.com"],
+      adminUids: ["co_admin_uid"],
+      updatedBy: "root_ok",
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(verifiedRoot.collection("users").get());
+  await assertSucceeds(verifiedRoot.collection("villages").doc(VILLAGE_ID).update({ season: "autumn", stateVersion: 2, updatedAt: ts }));
+
+  // PII remains private even from verified global admin
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("userProfilesPrivate").doc(CITIZEN_UID).set({
+      userId: CITIZEN_UID,
+      email: "hidden@example.com",
+      fullName: "نام خصوصی",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  await assertFails(verifiedRoot.collection("userProfilesPrivate").doc(CITIZEN_UID).get());
+  await assertFails(verifiedRoot.collection("userProfilesPrivate").get());
+
+  // Allowlisted secondary admin gets cross-village read but cannot edit allowlist
+  const coAdmin = testEnv.authenticatedContext("co_admin_uid", {
+    email: "co-admin@example.com",
+    email_verified: true,
+  }).firestore();
+  await assertSucceeds(coAdmin.collection("villages").get());
+  await assertFails(
+    coAdmin.collection("systemConfig").doc("admins").update({
+      adminEmails: ["hacker@example.com"],
+      updatedBy: "co_admin_uid",
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Plot purchase enforces atomic coin deduction and vote ID uniqueness is enforced", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_1_0").set({
+      villageId: VILLAGE_ID,
+      gridX: 1,
+      gridY: 0,
+      ownerId: "",
+      ownerName: "",
+      status: "empty_public",
+      landLevel: 1,
+      cropType: "none",
+      plantedAtMs: 0,
+      readyAtMs: 0,
+      watered: false,
+      houseLevel: 0,
+      priceCoins: 100,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  // Free plot claim without coin deduction fails
+  await assertFails(
+    citizenDb.collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_1_0").update({
+      ownerId: CITIZEN_UID,
+      ownerName: "شهروند",
+      status: "owned",
+      updatedAt: ts,
+    })
+  );
+  // Atomic batch deducting 100 coins succeeds
+  const batch = citizenDb.batch();
+  batch.update(citizenDb.collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_1_0"), {
+    ownerId: CITIZEN_UID,
+    ownerName: "شهروند",
+    status: "owned",
+    updatedAt: ts,
+  });
+  batch.update(citizenDb.collection("users").doc(CITIZEN_UID), {
+    coins: 150,
+    updatedAt: ts,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Non-deterministic vote ID fails
+  await assertFails(
+    citizenDb.collection("villages").doc(VILLAGE_ID).collection("votes").doc("random_vote_99").set({
+      villageId: VILLAGE_ID,
+      proposalId: "prp_1",
+      userId: CITIZEN_UID,
+      choice: "yes",
+      createdAt: ts,
+    })
+  );
+  // Deterministic vote ID succeeds
+  await assertSucceeds(
+    citizenDb.collection("villages").doc(VILLAGE_ID).collection("votes").doc(`prp_1_${CITIZEN_UID}`).set({
+      villageId: VILLAGE_ID,
+      proposalId: "prp_1",
+      userId: CITIZEN_UID,
+      choice: "yes",
+      createdAt: ts,
+    })
+  );
+});
+
+test("Atomic village join binds memberCount increment to user villageId transition", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const joinerId = "joiner_09";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(joinerId).set({
+      userId: joinerId,
+      displayName: "تازه‌وارد",
+      role: "citizen",
+      villageId: "",
+      coins: 250,
+      score: 0,
+      xp: 0,
+      energy: 100,
+      wheat: 0,
+      saffron: 0,
+      olive: 0,
+      pomegranate: 0,
+      houseLevel: 1,
+      accountStatus: "active",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+  const joinerDb = testEnv.authenticatedContext(joinerId).firestore();
+  const batch = joinerDb.batch();
+  batch.update(joinerDb.collection("users").doc(joinerId), {
+    villageId: VILLAGE_ID,
+    updatedAt: ts,
+  });
+  batch.update(joinerDb.collection("villages").doc(VILLAGE_ID), {
+    memberCount: 4,
+    stateVersion: 2,
+    updatedAt: ts,
+  });
+  await assertSucceeds(batch.commit());
+});

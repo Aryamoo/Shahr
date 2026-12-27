@@ -366,6 +366,7 @@
     }
   },
   "firestore": {
+    "/systemConfig/admins": { "schema": { "type": "object", "properties": { "adminEmails": { "type": "array" }, "adminUids": { "type": "array" }, "updatedBy": { "type": "string" }, "updatedAt": { "type": "string", "format": "date-time" } }, "required": ["adminEmails", "adminUids", "updatedBy", "updatedAt"] }, "description": "Global admin allowlist managed exclusively by root admin" },
     "/userProfilesPrivate/{userId}": { "schema": { "$ref": "#/entities/UserProfilePrivate" }, "description": "Isolated PII storage" },
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public citizen profile & wallet" },
     "/villages/{villageId}": { "schema": { "$ref": "#/entities/Village" }, "description": "Village metadata and roles" },

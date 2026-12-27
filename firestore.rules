@@ -13,6 +13,25 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.get('email_verified', false) == true;
+    }
+
+    function isRootAdmin() {
+      return isVerifiedEmail() && request.auth.token.get('email', '') == 'ariyaarmoon@gmail.com';
+    }
+
+    function isGlobalAdmin() {
+      return isRootAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/systemConfig/admins) &&
+        (
+          request.auth.uid in get(/databases/$(database)/documents/systemConfig/admins).data.adminUids ||
+          request.auth.token.get('email', '') in get(/databases/$(database)/documents/systemConfig/admins).data.adminEmails
+        )
+      );
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -47,18 +66,26 @@ service cloud.firestore {
         : '';
     }
 
-    function isVillageMember(villageId) {
+    function isVillageMemberLocal(villageId) {
       return isSignedIn() && villageId is string && villageId.size() > 0 && myVillageId() == villageId;
+    }
+
+    function isVillageMember(villageId) {
+      return isVillageMemberLocal(villageId) || isGlobalAdmin();
     }
 
     function villageDoc(villageId) {
       return get(/databases/$(database)/documents/villages/$(villageId)).data;
     }
 
-    function isLeader(villageId) {
+    function isLeaderLocal(villageId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/villages/$(villageId)) &&
         villageDoc(villageId).leaderId == request.auth.uid;
+    }
+
+    function isLeader(villageId) {
+      return isLeaderLocal(villageId) || isGlobalAdmin();
     }
 
     function isLeaderAfter(villageId) {
@@ -75,15 +102,26 @@ service cloud.firestore {
     }
 
     function isMayorOrLeader(villageId) {
-      return isLeader(villageId) || isMayor(villageId);
+      return isLeaderLocal(villageId) || isMayor(villageId) || isGlobalAdmin();
     }
 
-    function notBanned() {
+    function notBannedLocal() {
       return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
         myUserDoc().accountStatus != 'banned';
     }
 
+    function notBanned() {
+      return notBannedLocal() || isGlobalAdmin();
+    }
+
     // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidAdminAllowlist(data) {
+      return data.adminEmails is list && data.adminEmails.size() <= 25 &&
+        data.adminUids is list && data.adminUids.size() <= 25 &&
+        isValidTimestamp(data.updatedAt) &&
+        isShortString(data.updatedBy, 1, 128);
+    }
 
     function isValidUserProfilePrivate(data) {
       return data.userId is string && data.userId.size() <= 128 &&
@@ -269,7 +307,7 @@ service cloud.firestore {
         isShortString(data.description, 2, 400) &&
         data.eventCategory in ['competition', 'festival', 'community_quest'] &&
         data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
-        data.rewardScore is int && data.rewardScore >= 0 && data.rewardScore <= 100000 &&
+        data.rewardScore is int && data.rewardScore >= 0 && data.rewardScore <= 2500 &&
         data.entryFee is int && data.entryFee >= 0 && data.entryFee <= 10000 &&
         data.status in ['active', 'closed'] &&
         data.participantCount is int && data.participantCount >= 0 &&
@@ -354,9 +392,21 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
+    // --- SYSTEM CONFIG (Global Admin Allowlist) ---
+    match /systemConfig/admins {
+      allow get: if isGlobalAdmin();
+      allow list: if false;
+      allow create, update: if isRootAdmin() &&
+        incoming().keys().hasAll(['adminEmails', 'adminUids', 'updatedBy', 'updatedAt']) &&
+        incoming().keys().hasOnly(['adminEmails', 'adminUids', 'updatedBy', 'updatedAt']) &&
+        incoming().updatedBy == request.auth.uid &&
+        isValidAdminAllowlist(incoming());
+      allow delete: if false;
+    }
+
     // --- COLLECTION RULES ---
 
-    // 1. Isolated PII (Owner only; supports Right to be Forgotten)
+    // 1. Isolated PII (Owner only; supports Right to be Forgotten; never readable/listable by admins)
     match /userProfilesPrivate/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
@@ -375,8 +425,8 @@ service cloud.firestore {
 
     // 2. Public User Profiles & Synchronized Wallet (Zero-PII)
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || existing().villageId == myVillageId());
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.villageId == myVillageId());
+      allow get: if isValidId(userId) && isSignedIn() && (isGlobalAdmin() || isOwner(userId) || existing().villageId == myVillageId());
+      allow list: if isSignedIn() && (isGlobalAdmin() || resource.data.userId == request.auth.uid || resource.data.villageId == myVillageId());
 
       allow create: if isValidId(userId) && isOwner(userId) &&
         incoming().userId == request.auth.uid &&
@@ -394,20 +444,32 @@ service cloud.firestore {
       allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt && (
-          // Action A: Owner joins/updates own gameplay wallet (cannot escalate role or unban/unmute self)
+          // Action A: Owner updates own gameplay wallet with strict anti-cheat delta caps and locked villageId after joining
           (isOwner(userId) &&
             existing().accountStatus != 'banned' &&
             incoming().role == existing().role &&
             incoming().accountStatus == existing().accountStatus &&
+            (existing().villageId == '' || incoming().villageId == existing().villageId) &&
+            incoming().coins - existing().coins <= 500 &&
+            incoming().score - existing().score <= 2500 &&
+            incoming().xp - existing().xp <= 200 &&
+            incoming().energy - existing().energy <= 25 &&
+            incoming().wheat - existing().wheat <= 25 &&
+            incoming().saffron - existing().saffron <= 25 &&
+            incoming().olive - existing().olive <= 25 &&
+            incoming().pomegranate - existing().pomegranate <= 25 &&
+            incoming().houseLevel >= existing().houseLevel &&
+            incoming().houseLevel <= existing().houseLevel + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'villageId', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'houseLevel', 'updatedAt'])) ||
           // Action B: Village founder transitions self to leader atomically with village creation
           (isOwner(userId) &&
+            existing().villageId == '' &&
             incoming().role == 'leader' &&
             isLeaderAfter(incoming().villageId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'villageId', 'updatedAt'])) ||
-          // Action C: Leader grants resources, assigns role, or moderates account
-          (existing().villageId != '' && isLeader(existing().villageId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'accountStatus', 'mutedUntilMs', 'updatedAt'])) ||
+          // Action C: Village Leader or Global Admin manages role, display name, resources, or account moderation
+          (existing().villageId != '' && isLeaderLocal(existing().villageId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'accountStatus', 'mutedUntilMs', 'updatedAt'])) ||
           // Action D: Mayor applies temporary mute or fine (cannot mint coins/score, change role, or permanently ban)
           (existing().villageId != '' && isMayor(existing().villageId) &&
             existing().role == 'citizen' &&
@@ -415,7 +477,10 @@ service cloud.firestore {
             incoming().accountStatus in ['active', 'muted'] &&
             incoming().coins <= existing().coins &&
             incoming().score == existing().score &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'accountStatus', 'mutedUntilMs', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'accountStatus', 'mutedUntilMs', 'updatedAt'])) ||
+          // Action E: Global Admin manages any user across all villages
+          (isGlobalAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'villageId', 'coins', 'score', 'xp', 'energy', 'wheat', 'saffron', 'olive', 'pomegranate', 'accountStatus', 'mutedUntilMs', 'updatedAt']))
         );
 
       allow delete: if false;
@@ -424,34 +489,45 @@ service cloud.firestore {
     // 3. Villages
     match /villages/{villageId} {
       allow get: if isValidId(villageId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.code is string && resource.data.code.size() >= 4;
+      allow list: if isSignedIn() && (isGlobalAdmin() || (resource.data.code is string && resource.data.code.size() >= 4));
 
       allow create: if isValidId(villageId) && isSignedIn() && notBanned() &&
         incoming().villageId == villageId &&
-        incoming().leaderId == request.auth.uid &&
+        (isGlobalAdmin() || incoming().leaderId == request.auth.uid) &&
         incoming().keys().hasAll(['villageId', 'name', 'code', 'leaderId', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['villageId', 'name', 'code', 'leaderId', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'createdAt', 'updatedAt']) &&
         isValidVillage(incoming());
 
       allow update: if isValidId(villageId) && isSignedIn() && isValidVillage(incoming()) &&
         incoming().villageId == existing().villageId &&
-        incoming().leaderId == existing().leaderId &&
         incoming().createdAt == existing().createdAt && (
           // Action A: Leader manages environment, rules, mayor, budget, quota
-          (isLeader(villageId) &&
+          (incoming().leaderId == existing().leaderId && isLeaderLocal(villageId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'updatedAt'])) ||
           // Action B: Mayor manages budget and allocated public plots within quota
-          (isMayor(villageId) &&
+          (incoming().leaderId == existing().leaderId && isMayor(villageId) &&
             incoming().publicPlotsAllocated <= existing().publicPlotQuota &&
+            incoming().stateVersion == existing().stateVersion + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['budget', 'publicPlotsAllocated', 'stateVersion', 'updatedAt'])) ||
-          // Action C: Member joins or contributes tax/fees
-          (isVillageMember(villageId) && notBanned() &&
+          // Action C: Member contributes bounded tax/fees (cannot alter memberCount)
+          (incoming().leaderId == existing().leaderId &&
             incoming().budget >= existing().budget &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['budget', 'memberCount', 'stateVersion', 'updatedAt'])) ||
-          // Action D: New member joining via village code increments memberCount
-          (notBanned() &&
+            incoming().budget - existing().budget <= 5000 &&
+            incoming().stateVersion == existing().stateVersion + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['budget', 'stateVersion', 'updatedAt']) &&
+            isVillageMemberLocal(villageId) && notBannedLocal()) ||
+          // Action D: New member joining atomically increments memberCount by 1
+          (incoming().leaderId == existing().leaderId &&
             incoming().memberCount == existing().memberCount + 1 &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'stateVersion', 'updatedAt']))
+            incoming().stateVersion == existing().stateVersion + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'stateVersion', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            myUserDoc().accountStatus != 'banned' &&
+            myUserDoc().villageId == '' &&
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.villageId == villageId) ||
+          // Action E: Global Admin manages any village (including leader reassignment)
+          (isGlobalAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'leaderId', 'mayorId', 'biome', 'season', 'weather', 'budget', 'publicPlotQuota', 'publicPlotsAllocated', 'taxRate', 'rulesNote', 'stateVersion', 'memberCount', 'updatedAt']))
         );
 
       allow delete: if false;
@@ -473,17 +549,22 @@ service cloud.firestore {
           incoming().gridX == existing().gridX &&
           incoming().gridY == existing().gridY &&
           incoming().createdAt == existing().createdAt && (
-            // Leader assigns plot
+            // Leader / Global Admin assigns or edits plot
             isLeader(villageId) ||
             // Mayor allocates empty_public plot within quota
             (isMayor(villageId) && existing().status == 'empty_public' && incoming().status == 'owned' &&
               incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
-            // Citizen purchases empty_public plot
+            // Citizen purchases empty_public plot with atomic coin deduction verification
             (existing().status == 'empty_public' && incoming().status == 'owned' && incoming().ownerId == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.coins <= myUserDoc().coins - existing().priceCoins &&
               incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
-            // Plot owner farms or upgrades house
+            // Plot owner farms or upgrades house/land by at most 1 level per step
             (existing().ownerId == request.auth.uid &&
               incoming().ownerId == existing().ownerId &&
+              incoming().houseLevel >= existing().houseLevel &&
+              incoming().houseLevel <= existing().houseLevel + 1 &&
+              incoming().landLevel >= existing().landLevel &&
+              incoming().landLevel <= existing().landLevel + 1 &&
               incoming().diff(existing()).affectedKeys().hasOnly(['cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'landLevel', 'updatedAt'])) ||
             // Neighbor waters/helps owned plot with active crop
             (existing().status == 'owned' && existing().ownerId != request.auth.uid && existing().cropType != 'none' &&
@@ -510,7 +591,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 3c. ML Event Store (APPEND-ONLY, immutable)
+      // 3c. ML Event Store (APPEND-ONLY, immutable, actorRole cannot be spoofed)
       match /eventLog/{eventId} {
         allow get: if isValidId(villageId) && isValidId(eventId) && isSignedIn() &&
           (isLeader(villageId) || existing().actorId == request.auth.uid);
@@ -519,18 +600,25 @@ service cloud.firestore {
         allow create: if isValidId(villageId) && isValidId(eventId) && isVillageMember(villageId) &&
           incoming().villageId == villageId &&
           incoming().eventId == eventId &&
-          (incoming().actorId == request.auth.uid || incoming().actorRole == 'system') &&
+          incoming().actorId == request.auth.uid &&
+          (
+            incoming().actorRole == 'citizen' ||
+            (incoming().actorRole == 'mayor' && isMayorOrLeader(villageId)) ||
+            (incoming().actorRole == 'leader' && isLeader(villageId)) ||
+            (incoming().actorRole == 'system' && isMayorOrLeader(villageId))
+          ) &&
           incoming().keys().hasAll(['eventId', 'eventType', 'occurredAt', 'actorId', 'actorRole', 'villageId', 'entityType', 'entityId', 'action', 'actionParams', 'stateBefore', 'stateAfter', 'context', 'outcome', 'outcomeReason', 'rewards', 'cost', 'sessionId', 'deviceInfo', 'correlationId', 'causationId', 'schemaVersion', 'source', 'semanticLabel', 'rewardSignal']) &&
           incoming().keys().hasOnly(['eventId', 'eventType', 'occurredAt', 'actorId', 'actorRole', 'villageId', 'entityType', 'entityId', 'action', 'actionParams', 'stateBefore', 'stateAfter', 'context', 'outcome', 'outcomeReason', 'rewards', 'cost', 'sessionId', 'deviceInfo', 'correlationId', 'causationId', 'schemaVersion', 'source', 'semanticLabel', 'rewardSignal']) &&
           isValidEventLog(incoming());
         allow update, delete: if false;
       }
 
-      // 3d. RewardLedger (APPEND-ONLY)
+      // 3d. RewardLedger (APPEND-ONLY, actorId must match caller unless leader)
       match /rewardLedger/{rewardId} {
         allow get, list: if isSignedIn() && (isLeader(villageId) || resource.data.actorId == request.auth.uid);
         allow create: if isValidId(villageId) && isValidId(rewardId) && isVillageMember(villageId) &&
           incoming().villageId == villageId &&
+          (incoming().actorId == request.auth.uid || isLeader(villageId)) &&
           isValidRewardLedger(incoming());
         allow update, delete: if false;
       }
@@ -538,7 +626,7 @@ service cloud.firestore {
       // 3e. StateSnapshots (APPEND-ONLY)
       match /stateSnapshots/{snapshotId} {
         allow get, list: if isLeader(villageId);
-        allow create: if isValidId(villageId) && isValidId(snapshotId) && isVillageMember(villageId) &&
+        allow create: if isValidId(villageId) && isValidId(snapshotId) && isLeader(villageId) &&
           incoming().villageId == villageId &&
           incoming().createdBy == request.auth.uid &&
           isValidStateSnapshot(incoming());
@@ -555,7 +643,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 3g. ML Dataset Export Audit (Leader only, APPEND-ONLY)
+      // 3g. ML Dataset Export Audit (Leader / Global Admin only, APPEND-ONLY)
       match /mlDatasetExports/{exportId} {
         allow get, list: if isLeader(villageId);
         allow create: if isValidId(villageId) && isValidId(exportId) && isLeader(villageId) &&
@@ -575,7 +663,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 3i. Role Assignments (Leader only, APPEND-ONLY)
+      // 3i. Role Assignments (Leader / Global Admin only, APPEND-ONLY)
       match /roleAssignments/{assignmentId} {
         allow get, list: if isLeader(villageId);
         allow create: if isValidId(villageId) && isValidId(assignmentId) && isLeader(villageId) &&
@@ -603,11 +691,13 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Deterministic entryId prevents duplicate registrations
       match /eventEntries/{entryId} {
         allow get, list: if isVillageMember(villageId);
         allow create: if isValidId(villageId) && isValidId(entryId) && isVillageMember(villageId) && notBanned() &&
           incoming().villageId == villageId &&
           incoming().userId == request.auth.uid &&
+          entryId == incoming().eventId + '_' + request.auth.uid &&
           isValidTimestamp(incoming().createdAt);
         allow update, delete: if false;
       }
@@ -641,7 +731,7 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // 3l. Proposals & Votes
+      // 3l. Proposals & Votes (deterministic voteId enforces one vote per citizen)
       match /proposals/{proposalId} {
         allow get, list: if isVillageMember(villageId);
         allow create: if isValidId(villageId) && isValidId(proposalId) && isMayorOrLeader(villageId) &&
@@ -666,6 +756,7 @@ service cloud.firestore {
         allow create: if isValidId(villageId) && isValidId(voteId) && isVillageMember(villageId) && notBanned() &&
           incoming().villageId == villageId &&
           incoming().userId == request.auth.uid &&
+          voteId == incoming().proposalId + '_' + request.auth.uid &&
           incoming().choice in ['yes', 'no'] &&
           isValidTimestamp(incoming().createdAt);
         allow update, delete: if false;
@@ -718,17 +809,18 @@ service cloud.firestore {
         allow create: if isValidId(villageId) && isValidId(messageId) && isVillageMember(villageId) && notBanned() &&
           incoming().villageId == villageId &&
           incoming().senderId == request.auth.uid &&
-          myUserDoc().accountStatus != 'muted' &&
+          (isGlobalAdmin() || myUserDoc().accountStatus != 'muted') &&
           isValidChatMessage(incoming());
         allow update, delete: if false;
       }
 
-      // 3p. Notifications
+      // 3p. Notifications (Broadcast 'all' restricted to Mayor, Leader, or Global Admin)
       match /notifications/{notificationId} {
         allow get, list: if isSignedIn() && isVillageMember(villageId) &&
           (resource.data.recipientId == 'all' || resource.data.recipientId == request.auth.uid || isMayorOrLeader(villageId));
         allow create: if isValidId(villageId) && isValidId(notificationId) && isVillageMember(villageId) &&
           incoming().villageId == villageId &&
+          (incoming().recipientId != 'all' || isMayorOrLeader(villageId)) &&
           isValidNotification(incoming());
         allow update: if isValidId(villageId) && isValidId(notificationId) && isSignedIn() &&
           isValidNotification(incoming()) &&

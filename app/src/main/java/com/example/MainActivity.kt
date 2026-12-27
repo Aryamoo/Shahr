@@ -59,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.attemptAutoSignIn
+import com.example.data.firebase.configureAppCheck
 import com.example.data.firebase.signOutFromGoogle
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
@@ -81,10 +82,11 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val isFirebaseReady = configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             ShahryarTheme {
-                ShahryarAppRoot()
+                ShahryarAppRoot(isFirebaseReady = isFirebaseReady)
             }
         }
     }
@@ -102,7 +104,25 @@ private enum class AppTab(
 }
 
 @Composable
-private fun ShahryarAppRoot() {
+private fun ShahryarAppRoot(isFirebaseReady: Boolean) {
+    if (!isFirebaseReady) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            EmptyStateCard(
+                icon = Icons.Rounded.AdminPanelSettings,
+                title = "پیکربندی آنلاین Firebase موجود نیست",
+                subtitle = "این نسخه APK بدون فایل app/google-services.json ساخته شده است. فایل را در GitHub Secrets با نام GOOGLE_SERVICES_JSON اضافه کنید و دوباره بیلد بگیرید."
+            )
+        }
+        return
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
