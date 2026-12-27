@@ -434,6 +434,268 @@ class CitizenActionsRepository(
         }
     }
 
+    suspend fun placeBuilding(
+        village: Village,
+        user: UserProfile,
+        plot: Plot,
+        building: com.example.data.model.BuildingType
+    ): Result<Unit> {
+        if (building == com.example.data.model.BuildingType.NONE) {
+            return Result.failure(IllegalArgumentException("نوع ساختمان معتبر نیست."))
+        }
+        if (plot.ownerId != user.userId) {
+            return Result.failure(IllegalStateException("فقط روی زمین‌های خودتان می‌توانید ساختمان بسازید."))
+        }
+        if (!plot.isEmptyBuildable) {
+            return Result.failure(IllegalStateException("این زمین خالی نیست. ابتدا آن را خالی یا جابه‌جا کنید."))
+        }
+        if (user.coins < building.buildCost) {
+            return Result.failure(IllegalStateException("برای ساخت ${building.labelFa} به ${building.buildCost} سکه نیاز است."))
+        }
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("وارد نشده‌اید."))
+        val path = "villages/${village.villageId}/plots/${plot.plotDocId}"
+        return try {
+            val taxAmount = ((building.buildCost * village.taxRate) / 100L).coerceAtLeast(1L)
+            val corrId = EconomyValidator.newCorrelationId()
+            val idemKey = EconomyValidator.newIdempotencyKey("build_${plot.gridX}_${plot.gridY}_${building.key}")
+            val plotUpdates = mutableMapOf<String, Any>(
+                "buildingType" to building.key,
+                "buildingLevel" to 1L,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (building == com.example.data.model.BuildingType.HOUSE) {
+                plotUpdates["houseLevel"] = (plot.houseLevel + 1L).coerceAtMost(20L)
+            }
+            val batch = db.batch()
+            batch.update(vDoc(village.villageId).collection("plots").document(plot.plotDocId), plotUpdates)
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf(
+                    "coins" to (user.coins - building.buildCost),
+                    "score" to (user.score + building.buildScore),
+                    "xp" to (user.xp + building.buildXp),
+                    "houseLevel" to if (building == com.example.data.model.BuildingType.HOUSE) maxOf(user.houseLevel, plot.houseLevel + 1L) else user.houseLevel,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                vDoc(village.villageId),
+                mapOf(
+                    "budget" to (village.budget + taxAmount),
+                    "stateVersion" to (village.stateVersion + 1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                events.ledgerDocRef(village.villageId, idemKey),
+                events.buildLedgerMap(
+                    village.villageId, idemKey, uid, uid, "building_placed",
+                    coinsDelta = -building.buildCost, scoreDelta = building.buildScore, budgetDelta = taxAmount,
+                    reason = "ساخت ${building.labelFa} در قطعه (${plot.gridX},${plot.gridY})",
+                    correlationId = corrId
+                )
+            )
+            events.appendEventBundle(
+                batch = batch,
+                villageId = village.villageId,
+                actorId = uid,
+                actorRole = user.role,
+                eventType = "building.placed.v1",
+                entityType = "building",
+                entityId = plot.plotDocId,
+                action = "place_building",
+                actionParams = mapOf("buildingType" to building.key, "gridX" to plot.gridX, "gridY" to plot.gridY),
+                stateBefore = mapOf("buildingType" to plot.buildingType, "coins" to user.coins),
+                stateAfter = mapOf("buildingType" to building.key, "buildingLevel" to 1L, "coins" to (user.coins - building.buildCost)),
+                context = events.buildContextMap(village, user),
+                rewards = mapOf("score" to building.buildScore, "xp" to building.buildXp, "budget" to taxAmount),
+                cost = mapOf("coins" to building.buildCost),
+                semanticLabel = "infrastructure_growth",
+                economicReward = 8.0,
+                growthReward = 26.0,
+                correlationId = corrId
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upgradeBuilding(
+        village: Village,
+        user: UserProfile,
+        plot: Plot
+    ): Result<Unit> {
+        val building = plot.effectiveBuilding
+        if (building == com.example.data.model.BuildingType.NONE) {
+            return Result.failure(IllegalStateException("ساختمانی برای ارتقا روی این زمین وجود ندارد."))
+        }
+        if (building == com.example.data.model.BuildingType.HOUSE) {
+            return upgradeHouse(village, user, plot)
+        }
+        if (plot.ownerId != user.userId) {
+            return Result.failure(IllegalStateException("فقط ساختمان‌های خودتان را می‌توانید ارتقا دهید."))
+        }
+        val currentLevel = plot.effectiveBuildingLevel.coerceAtLeast(1L)
+        if (currentLevel >= building.maxLevel) {
+            return Result.failure(IllegalStateException("${building.labelFa} به حداکثر سطح رسیده است."))
+        }
+        val cost = building.upgradeCost(currentLevel)
+        if (user.coins < cost) {
+            return Result.failure(IllegalStateException("برای ارتقای ${building.labelFa} به سطح ${currentLevel + 1} به $cost سکه نیاز است."))
+        }
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("وارد نشده‌اید."))
+        val path = "villages/${village.villageId}/plots/${plot.plotDocId}"
+        return try {
+            val newLevel = currentLevel + 1L
+            val taxAmount = (cost / 4L).coerceAtLeast(1L)
+            val corrId = EconomyValidator.newCorrelationId()
+            val idemKey = EconomyValidator.newIdempotencyKey("upb_${plot.gridX}_${plot.gridY}_$newLevel")
+            val batch = db.batch()
+            batch.update(
+                vDoc(village.villageId).collection("plots").document(plot.plotDocId),
+                mapOf(
+                    "buildingType" to building.key,
+                    "buildingLevel" to newLevel,
+                    "landLevel" to (plot.landLevel + 1L).coerceAtMost(10L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf(
+                    "coins" to (user.coins - cost),
+                    "score" to (user.score + 24L),
+                    "xp" to (user.xp + 28L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                vDoc(village.villageId),
+                mapOf(
+                    "budget" to (village.budget + taxAmount),
+                    "stateVersion" to (village.stateVersion + 1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                events.ledgerDocRef(village.villageId, idemKey),
+                events.buildLedgerMap(
+                    village.villageId, idemKey, uid, uid, "building_upgrade",
+                    coinsDelta = -cost, scoreDelta = 24L, budgetDelta = taxAmount,
+                    reason = "ارتقای ${building.labelFa} به سطح $newLevel",
+                    correlationId = corrId
+                )
+            )
+            events.appendEventBundle(
+                batch = batch,
+                villageId = village.villageId,
+                actorId = uid,
+                actorRole = user.role,
+                eventType = "building.upgraded.v1",
+                entityType = "building",
+                entityId = plot.plotDocId,
+                action = "upgrade_building",
+                actionParams = mapOf("buildingType" to building.key, "newLevel" to newLevel, "cost" to cost),
+                stateBefore = mapOf("buildingLevel" to currentLevel, "coins" to user.coins),
+                stateAfter = mapOf("buildingLevel" to newLevel, "coins" to (user.coins - cost)),
+                context = events.buildContextMap(village, user),
+                rewards = mapOf("score" to 24L, "xp" to 28L, "budget" to taxAmount),
+                cost = mapOf("coins" to cost),
+                semanticLabel = "infrastructure_growth",
+                economicReward = 6.0,
+                growthReward = 30.0,
+                correlationId = corrId
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun swapPlotContents(
+        village: Village,
+        user: UserProfile,
+        source: Plot,
+        target: Plot
+    ): Result<Unit> {
+        if (source.plotDocId == target.plotDocId) {
+            return Result.failure(IllegalArgumentException("مبدأ و مقصد نمی‌توانند یکی باشند."))
+        }
+        if (source.ownerId != user.userId || target.ownerId != user.userId) {
+            return Result.failure(IllegalStateException("جابه‌جایی فقط بین زمین‌های تحت مالکیت خودتان مجاز است."))
+        }
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("وارد نشده‌اید."))
+        val path = "villages/${village.villageId}/plots/${source.plotDocId}"
+        return try {
+            val corrId = EconomyValidator.newCorrelationId()
+            val plotsCol = vDoc(village.villageId).collection("plots")
+            val batch = db.batch()
+            batch.update(
+                plotsCol.document(source.plotDocId),
+                mapOf(
+                    "cropType" to target.cropType,
+                    "plantedAtMs" to target.plantedAtMs,
+                    "readyAtMs" to target.readyAtMs,
+                    "watered" to target.watered,
+                    "houseLevel" to target.houseLevel,
+                    "landLevel" to target.landLevel,
+                    "buildingType" to target.buildingType,
+                    "buildingLevel" to target.buildingLevel,
+                    "swappedWith" to target.plotDocId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                plotsCol.document(target.plotDocId),
+                mapOf(
+                    "cropType" to source.cropType,
+                    "plantedAtMs" to source.plantedAtMs,
+                    "readyAtMs" to source.readyAtMs,
+                    "watered" to source.watered,
+                    "houseLevel" to source.houseLevel,
+                    "landLevel" to source.landLevel,
+                    "buildingType" to source.buildingType,
+                    "buildingLevel" to source.buildingLevel,
+                    "swappedWith" to source.plotDocId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            events.appendEventBundle(
+                batch = batch,
+                villageId = village.villageId,
+                actorId = uid,
+                actorRole = user.role,
+                eventType = "plot.moved.v1",
+                entityType = "plot",
+                entityId = source.plotDocId,
+                action = "swap_plots",
+                actionParams = mapOf("source" to source.plotDocId, "target" to target.plotDocId),
+                stateBefore = mapOf("sourceBuilding" to source.effectiveBuilding.key, "targetBuilding" to target.effectiveBuilding.key),
+                stateAfter = mapOf("sourceBuilding" to target.effectiveBuilding.key, "targetBuilding" to source.effectiveBuilding.key),
+                context = events.buildContextMap(village, user),
+                semanticLabel = "layout_arrangement",
+                growthReward = 3.0,
+                correlationId = corrId
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun joinEvent(village: Village, user: UserProfile, event: VillageEvent): Result<Unit> {
         if (user.coins < event.entryFee) return Result.failure(IllegalStateException("سکه کافی برای شرکت در رویداد ندارید."))
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("وارد نشده‌اید."))

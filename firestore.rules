@@ -185,6 +185,9 @@ service cloud.firestore {
         data.watered is bool &&
         data.houseLevel is int && data.houseLevel >= 0 && data.houseLevel <= 20 &&
         data.priceCoins is int && data.priceCoins >= 0 && data.priceCoins <= 1000000 &&
+        (!('buildingType' in data) || data.buildingType in ['none', 'house', 'windcatcher', 'granary', 'bazaar', 'fountain', 'well', 'garden']) &&
+        (!('buildingLevel' in data) || (data.buildingLevel is int && data.buildingLevel >= 0 && data.buildingLevel <= 20)) &&
+        (!('swappedWith' in data) || (data.swappedWith is string && data.swappedWith.size() <= 128)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -534,6 +537,31 @@ service cloud.firestore {
 
       // 3a. Plots (deterministic plot_X_Y key guarantees zero overlap)
       match /plots/{plotId} {
+        function plotMatchesSwap(other, otherAfter, targetPlotId) {
+          return other.ownerId == request.auth.uid &&
+            otherAfter.ownerId == request.auth.uid &&
+            otherAfter.get('swappedWith', '') == targetPlotId &&
+            incoming().cropType == other.cropType &&
+            incoming().plantedAtMs == other.plantedAtMs &&
+            incoming().readyAtMs == other.readyAtMs &&
+            incoming().watered == other.watered &&
+            incoming().houseLevel == other.houseLevel &&
+            incoming().landLevel == other.landLevel &&
+            incoming().get('buildingType', 'none') == other.get('buildingType', 'none') &&
+            incoming().get('buildingLevel', 0) == other.get('buildingLevel', 0);
+        }
+
+        function isValidPlotSwap(vid, pid, otherId) {
+          return otherId is string && otherId.size() > 0 && otherId != pid &&
+            isValidId(otherId) &&
+            exists(/databases/$(database)/documents/villages/$(vid)/plots/$(otherId)) &&
+            plotMatchesSwap(
+              get(/databases/$(database)/documents/villages/$(vid)/plots/$(otherId)).data,
+              getAfter(/databases/$(database)/documents/villages/$(vid)/plots/$(otherId)).data,
+              pid
+            );
+        }
+
         allow get: if isValidId(villageId) && isValidId(plotId) && isVillageMember(villageId);
         allow list: if isVillageMember(villageId);
 
@@ -549,27 +577,36 @@ service cloud.firestore {
           incoming().gridX == existing().gridX &&
           incoming().gridY == existing().gridY &&
           incoming().createdAt == existing().createdAt && (
-            // Leader / Global Admin assigns or edits plot
-            isLeader(villageId) ||
-            // Mayor allocates empty_public plot within quota
-            (isMayor(villageId) && existing().status == 'empty_public' && incoming().status == 'owned' &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
             // Citizen purchases empty_public plot with atomic coin deduction verification
             (existing().status == 'empty_public' && incoming().status == 'owned' && incoming().ownerId == request.auth.uid &&
-              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.coins <= myUserDoc().coins - existing().priceCoins &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt'])) ||
-            // Plot owner farms or upgrades house/land by at most 1 level per step
+              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.coins <= myUserDoc().coins - existing().priceCoins) ||
+            // Plot owner farms, builds, or upgrades house/building/land by at most 1 level per step
             (existing().ownerId == request.auth.uid &&
               incoming().ownerId == existing().ownerId &&
               incoming().houseLevel >= existing().houseLevel &&
               incoming().houseLevel <= existing().houseLevel + 1 &&
               incoming().landLevel >= existing().landLevel &&
               incoming().landLevel <= existing().landLevel + 1 &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'landLevel', 'updatedAt'])) ||
+              incoming().get('buildingLevel', 0) >= existing().get('buildingLevel', 0) &&
+              incoming().get('buildingLevel', 0) <= existing().get('buildingLevel', 0) + 1 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'landLevel', 'buildingType', 'buildingLevel', 'updatedAt'])) ||
             // Neighbor waters/helps owned plot with active crop
             (existing().status == 'owned' && existing().ownerId != request.auth.uid && existing().cropType != 'none' &&
               incoming().watered == true &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['watered', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['watered', 'updatedAt'])) ||
+            // Plot owner atomically swaps/moves contents between two plots they both own
+            (existing().ownerId == request.auth.uid &&
+              incoming().ownerId == request.auth.uid &&
+              'swappedWith' in incoming() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['cropType', 'plantedAtMs', 'readyAtMs', 'watered', 'houseLevel', 'landLevel', 'buildingType', 'buildingLevel', 'swappedWith', 'updatedAt']) &&
+              isValidPlotSwap(villageId, plotId, incoming().swappedWith)) ||
+            // Mayor allocates empty_public plot within quota
+            (existing().status == 'empty_public' && incoming().status == 'owned' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerName', 'status', 'updatedAt']) &&
+              isMayor(villageId)) ||
+            // Leader / Global Admin assigns or edits plot
+            isLeader(villageId)
           );
 
         allow delete: if false;

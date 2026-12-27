@@ -89,6 +89,34 @@ enum class CropType(
     }
 }
 
+enum class BuildingType(
+    val key: String,
+    val labelFa: String,
+    val shortDescFa: String,
+    val buildCost: Long,
+    val buildScore: Long,
+    val buildXp: Long,
+    val maxLevel: Long = 10L
+) {
+    NONE("none", "خالی", "زمین آماده ساخت یا کشت", 0L, 0L, 0L, 0L),
+    HOUSE("house", "کوشک خشتی", "اقامتگاه اصلی و افزایش اعتبار روستا", 90L, 20L, 25L, 20L),
+    WINDCATCHER("windcatcher", "بادگیر یزدی", "خنک‌سازی محله و پاداش انرژی روزانه", 140L, 30L, 35L, 10L),
+    GRANARY("granary", "انبار غله", "ذخیره گندم و بهره‌وری بیشتر مزرعه", 110L, 22L, 28L, 10L),
+    BAZAAR("bazaar", "بازارچه سنتی", "تجارت محلی و رشد اقتصاد روستا", 180L, 40L, 45L, 10L),
+    FOUNTAIN("fountain", "حوض و فواره", "صفای حیاط و امتیاز اجتماعی بالا", 85L, 25L, 20L, 10L),
+    WELL("well", "چاه آب", "آبیاری آسان‌تر زمین‌های اطراف", 70L, 16L, 20L, 10L),
+    GARDEN("garden", "باغچه انار", "درختان سایه‌دار و فضای سبز سنتی", 60L, 18L, 18L, 10L);
+
+    fun upgradeCost(currentLevel: Long): Long =
+        ((buildCost.coerceAtLeast(60L)) * (currentLevel + 1L) * 3L) / 4L
+
+    companion object {
+        val buildable: List<BuildingType> = listOf(HOUSE, WINDCATCHER, GRANARY, BAZAAR, FOUNTAIN, WELL, GARDEN)
+        fun fromKey(raw: String?): BuildingType =
+            entries.firstOrNull { it.key == raw } ?: NONE
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfilePrivate(
@@ -172,10 +200,29 @@ data class Plot(
     val watered: Boolean = false,
     val houseLevel: Long = 0L,
     val priceCoins: Long = 120L,
+    val buildingType: String = BuildingType.NONE.key,
+    val buildingLevel: Long = 0L,
+    val swappedWith: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val parsedCrop: CropType get() = CropType.fromKey(cropType)
+    val parsedBuilding: BuildingType get() = BuildingType.fromKey(buildingType)
+    val effectiveBuilding: BuildingType
+        get() = when {
+            parsedBuilding != BuildingType.NONE -> parsedBuilding
+            houseLevel > 0L -> BuildingType.HOUSE
+            else -> BuildingType.NONE
+        }
+    val effectiveBuildingLevel: Long
+        get() = when {
+            parsedBuilding != BuildingType.NONE && buildingLevel > 0L -> buildingLevel
+            houseLevel > 0L -> houseLevel
+            else -> 0L
+        }
+    val hasBuilding: Boolean get() = effectiveBuilding != BuildingType.NONE
+    val hasCrop: Boolean get() = parsedCrop != CropType.NONE
+    val isEmptyBuildable: Boolean get() = !hasBuilding && !hasCrop
     val publicEmpty: Boolean get() = status == "empty_public"
     val plotDocId: String get() = "plot_${gridX}_${gridY}"
     fun readyForHarvest(nowMs: Long = System.currentTimeMillis()): Boolean =

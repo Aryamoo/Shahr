@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BuildingType
 import com.example.data.model.CropType
 import com.example.data.model.Plot
 import com.example.data.model.UserProfile
@@ -69,7 +70,7 @@ fun GuestVillageScreen(
                 displayName = "مهمان شهریار",
                 role = UserRole.CITIZEN.key,
                 villageId = GUEST_VILLAGE_ID,
-                coins = 250L,
+                coins = 420L,
                 score = 10L,
                 xp = 0L,
                 energy = 100L,
@@ -91,7 +92,7 @@ fun GuestVillageScreen(
                 weather = VillageWeather.SUNNY.key,
                 budget = 1500L,
                 publicPlotQuota = 6L,
-                publicPlotsAllocated = 2L,
+                publicPlotsAllocated = 3L,
                 taxRate = 5L,
                 memberCount = 2L
             )
@@ -114,7 +115,19 @@ fun GuestVillageScreen(
                                 ownerName = "مهمان شهریار",
                                 status = "owned",
                                 houseLevel = 1L,
+                                buildingType = BuildingType.HOUSE.key,
+                                buildingLevel = 1L,
                                 priceCoins = 100L
+                            )
+                            x == 0L && y == 1L -> Plot(
+                                id = id,
+                                villageId = GUEST_VILLAGE_ID,
+                                gridX = x,
+                                gridY = y,
+                                ownerId = GUEST_UID,
+                                ownerName = "مهمان شهریار",
+                                status = "owned",
+                                priceCoins = 115L
                             )
                             x == 1L && y == 0L -> Plot(
                                 id = id,
@@ -310,10 +323,107 @@ fun GuestVillageScreen(
                                 xp = guestUser.xp + 25L
                             )
                             plots = plots.map {
-                                if (it.ownerId == GUEST_UID && it.houseLevel > 0L) it.copy(houseLevel = nextLevel) else it
+                                if (it.ownerId == GUEST_UID && it.houseLevel > 0L) {
+                                    it.copy(houseLevel = nextLevel, buildingLevel = if (it.parsedBuilding == BuildingType.HOUSE) nextLevel else it.buildingLevel)
+                                } else it
                             }
                             feedback = FeedbackBanner("خانه به سطح $nextLevel ارتقا یافت.", false)
                         }
+                },
+                onPlaceBuilding = { plot, building ->
+                    when {
+                        building == BuildingType.NONE ->
+                            feedback = FeedbackBanner("نوع ساختمان معتبر نیست.", true)
+                        plot.ownerId != GUEST_UID ->
+                            feedback = FeedbackBanner("فقط روی زمین‌های خودتان می‌توانید ساختمان بسازید.", true)
+                        !plot.isEmptyBuildable ->
+                            feedback = FeedbackBanner("این زمین خالی نیست.", true)
+                        guestUser.coins < building.buildCost ->
+                            feedback = FeedbackBanner("برای ساخت ${building.labelFa} به ${building.buildCost} سکه نیاز است.", true)
+                        else -> {
+                            guestUser = guestUser.copy(
+                                coins = guestUser.coins - building.buildCost,
+                                score = guestUser.score + building.buildScore,
+                                xp = guestUser.xp + building.buildXp,
+                                houseLevel = if (building == BuildingType.HOUSE) maxOf(guestUser.houseLevel, plot.houseLevel + 1L) else guestUser.houseLevel
+                            )
+                            plots = plots.map {
+                                if (it.id == plot.id) it.copy(
+                                    buildingType = building.key,
+                                    buildingLevel = 1L,
+                                    houseLevel = if (building == BuildingType.HOUSE) (it.houseLevel + 1L).coerceAtMost(20L) else it.houseLevel
+                                ) else it
+                            }
+                            feedback = FeedbackBanner("${building.labelFa} در حالت مهمان ساخته شد.", false)
+                        }
+                    }
+                },
+                onUpgradeBuilding = { plot ->
+                    val building = plot.effectiveBuilding
+                    val currentLevel = plot.effectiveBuildingLevel.coerceAtLeast(1L)
+                    val cost = building.upgradeCost(currentLevel)
+                    when {
+                        building == BuildingType.NONE ->
+                            feedback = FeedbackBanner("ساختمانی برای ارتقا وجود ندارد.", true)
+                        plot.ownerId != GUEST_UID ->
+                            feedback = FeedbackBanner("فقط ساختمان‌های خودتان قابل ارتقا هستند.", true)
+                        currentLevel >= building.maxLevel ->
+                            feedback = FeedbackBanner("${building.labelFa} به حداکثر سطح رسیده است.", true)
+                        guestUser.coins < cost ->
+                            feedback = FeedbackBanner("سکه کافی برای ارتقای ${building.labelFa} ندارید ($cost سکه).", true)
+                        else -> {
+                            val nextLevel = currentLevel + 1L
+                            guestUser = guestUser.copy(
+                                coins = guestUser.coins - cost,
+                                score = guestUser.score + 24L,
+                                xp = guestUser.xp + 28L
+                            )
+                            plots = plots.map {
+                                if (it.id == plot.id) it.copy(
+                                    buildingType = building.key,
+                                    buildingLevel = nextLevel,
+                                    landLevel = (it.landLevel + 1L).coerceAtMost(10L)
+                                ) else it
+                            }
+                            feedback = FeedbackBanner("${building.labelFa} به سطح $nextLevel ارتقا یافت.", false)
+                        }
+                    }
+                },
+                onSwapPlots = { source, target ->
+                    if (source.plotDocId == target.plotDocId) {
+                        feedback = FeedbackBanner("مبدأ و مقصد یکی هستند.", true)
+                    } else if (source.ownerId != GUEST_UID || target.ownerId != GUEST_UID) {
+                        feedback = FeedbackBanner("جابه‌جایی فقط بین زمین‌های خودتان مجاز است.", true)
+                    } else {
+                        plots = plots.map { p ->
+                            when (p.plotDocId) {
+                                source.plotDocId -> p.copy(
+                                    cropType = target.cropType,
+                                    plantedAtMs = target.plantedAtMs,
+                                    readyAtMs = target.readyAtMs,
+                                    watered = target.watered,
+                                    houseLevel = target.houseLevel,
+                                    landLevel = target.landLevel,
+                                    buildingType = target.buildingType,
+                                    buildingLevel = target.buildingLevel,
+                                    swappedWith = target.plotDocId
+                                )
+                                target.plotDocId -> p.copy(
+                                    cropType = source.cropType,
+                                    plantedAtMs = source.plantedAtMs,
+                                    readyAtMs = source.readyAtMs,
+                                    watered = source.watered,
+                                    houseLevel = source.houseLevel,
+                                    landLevel = source.landLevel,
+                                    buildingType = source.buildingType,
+                                    buildingLevel = source.buildingLevel,
+                                    swappedWith = source.plotDocId
+                                )
+                                else -> p
+                            }
+                        }
+                        feedback = FeedbackBanner("مکان ساختمان و مزرعه در حالت مهمان جابه‌جا شد.", false)
+                    }
                 }
             )
         }

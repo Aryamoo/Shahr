@@ -533,3 +533,219 @@ test("Atomic village join binds memberCount increment to user villageId transiti
   });
   await assertSucceeds(batch.commit());
 });
+
+test("Isometric buildings: owner can place and upgrade by +1, cannot jump buildingLevel by +2", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_0_1").set({
+      villageId: VILLAGE_ID,
+      gridX: 0,
+      gridY: 1,
+      ownerId: CITIZEN_UID,
+      ownerName: "شهروند",
+      status: "owned",
+      landLevel: 1,
+      cropType: "none",
+      plantedAtMs: 0,
+      readyAtMs: 0,
+      watered: false,
+      houseLevel: 0,
+      priceCoins: 115,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  const plotRef = citizenDb.collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_0_1");
+
+  // Place windcatcher at level 1 -> allowed
+  await assertSucceeds(plotRef.update({
+    buildingType: "windcatcher",
+    buildingLevel: 1,
+    updatedAt: ts,
+  }));
+
+  // Upgrade jumping +2 levels -> denied
+  await assertFails(plotRef.update({
+    buildingLevel: 3,
+    updatedAt: ts,
+  }));
+
+  // Upgrade by +1 -> allowed
+  await assertSucceeds(plotRef.update({
+    buildingLevel: 2,
+    landLevel: 2,
+    updatedAt: ts,
+  }));
+});
+
+test("Isometric swap: atomic swap between own plots succeeds; cross-owner or tampered swaps fail", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const now = Date.now();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const plotsCol = ctx.firestore().collection("villages").doc(VILLAGE_ID).collection("plots");
+    await plotsCol.doc("plot_0_1").set({
+      villageId: VILLAGE_ID,
+      gridX: 0,
+      gridY: 1,
+      ownerId: CITIZEN_UID,
+      ownerName: "شهروند",
+      status: "owned",
+      landLevel: 2,
+      cropType: "none",
+      plantedAtMs: 0,
+      readyAtMs: 0,
+      watered: false,
+      houseLevel: 0,
+      buildingType: "bazaar",
+      buildingLevel: 2,
+      priceCoins: 115,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await plotsCol.doc("plot_2_0").set({
+      villageId: VILLAGE_ID,
+      gridX: 2,
+      gridY: 0,
+      ownerId: MAYOR_UID,
+      ownerName: "شهردار",
+      status: "owned",
+      landLevel: 1,
+      cropType: "saffron",
+      plantedAtMs: now - 4000,
+      readyAtMs: now + 30000,
+      watered: false,
+      houseLevel: 1,
+      buildingType: "windcatcher",
+      buildingLevel: 1,
+      priceCoins: 130,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  const plotsCol = citizenDb.collection("villages").doc(VILLAGE_ID).collection("plots");
+
+  // Read plot_0_0 exact timestamps for fair swap
+  let plot00;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    plot00 = (await ctx.firestore().collection("villages").doc(VILLAGE_ID).collection("plots").doc("plot_0_0").get()).data();
+  });
+
+  // Valid atomic swap between citizen's own plot_0_0 and plot_0_1
+  const validBatch = citizenDb.batch();
+  validBatch.update(plotsCol.doc("plot_0_0"), {
+    cropType: "none",
+    plantedAtMs: 0,
+    readyAtMs: 0,
+    watered: false,
+    houseLevel: 0,
+    landLevel: 2,
+    buildingType: "bazaar",
+    buildingLevel: 2,
+    swappedWith: "plot_0_1",
+    updatedAt: ts,
+  });
+  validBatch.update(plotsCol.doc("plot_0_1"), {
+    cropType: plot00.cropType,
+    plantedAtMs: plot00.plantedAtMs,
+    readyAtMs: plot00.readyAtMs,
+    watered: plot00.watered,
+    houseLevel: plot00.houseLevel,
+    landLevel: plot00.landLevel,
+    buildingType: "none",
+    buildingLevel: 0,
+    swappedWith: "plot_0_0",
+    updatedAt: ts,
+  });
+  await assertSucceeds(validBatch.commit());
+
+  // Tampered swap trying to forge higher buildingLevel fails
+  const forgedBatch = citizenDb.batch();
+  forgedBatch.update(plotsCol.doc("plot_0_1"), {
+    cropType: "none",
+    plantedAtMs: 0,
+    readyAtMs: 0,
+    watered: false,
+    houseLevel: 0,
+    landLevel: 2,
+    buildingType: "bazaar",
+    buildingLevel: 9,
+    swappedWith: "plot_0_0",
+    updatedAt: ts,
+  });
+  forgedBatch.update(plotsCol.doc("plot_0_0"), {
+    cropType: plot00.cropType,
+    plantedAtMs: plot00.plantedAtMs,
+    readyAtMs: plot00.readyAtMs,
+    watered: plot00.watered,
+    houseLevel: plot00.houseLevel,
+    landLevel: plot00.landLevel,
+    buildingType: "none",
+    buildingLevel: 0,
+    swappedWith: "plot_0_1",
+    updatedAt: ts,
+  });
+  await assertFails(forgedBatch.commit());
+
+  // Cross-owner swap with mayor's plot_2_0 fails
+  const stealBatch = citizenDb.batch();
+  stealBatch.update(plotsCol.doc("plot_0_0"), {
+    cropType: "saffron",
+    plantedAtMs: now - 4000,
+    readyAtMs: now + 30000,
+    watered: false,
+    houseLevel: 1,
+    landLevel: 1,
+    buildingType: "windcatcher",
+    buildingLevel: 1,
+    swappedWith: "plot_2_0",
+    updatedAt: ts,
+  });
+  stealBatch.update(plotsCol.doc("plot_2_0"), {
+    cropType: "none",
+    plantedAtMs: 0,
+    readyAtMs: 0,
+    watered: false,
+    houseLevel: 0,
+    landLevel: 2,
+    buildingType: "bazaar",
+    buildingLevel: 2,
+    swappedWith: "plot_0_0",
+    updatedAt: ts,
+  });
+  await assertFails(stealBatch.commit());
+
+  // Tampered swap trying to shorten crop readyAtMs fails
+  const timerCheatBatch = citizenDb.batch();
+  timerCheatBatch.update(plotsCol.doc("plot_0_0"), {
+    cropType: plot00.cropType,
+    plantedAtMs: plot00.plantedAtMs,
+    readyAtMs: 0,
+    watered: plot00.watered,
+    houseLevel: plot00.houseLevel,
+    landLevel: plot00.landLevel,
+    buildingType: "none",
+    buildingLevel: 0,
+    swappedWith: "plot_0_1",
+    updatedAt: ts,
+  });
+  timerCheatBatch.update(plotsCol.doc("plot_0_1"), {
+    cropType: "none",
+    plantedAtMs: 0,
+    readyAtMs: 0,
+    watered: false,
+    houseLevel: 0,
+    landLevel: 2,
+    buildingType: "bazaar",
+    buildingLevel: 2,
+    swappedWith: "plot_0_0",
+    updatedAt: ts,
+  });
+  await assertFails(timerCheatBatch.commit());
+});
+

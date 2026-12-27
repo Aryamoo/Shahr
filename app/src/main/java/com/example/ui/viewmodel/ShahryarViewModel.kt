@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.friendlyPersianError
 import com.example.data.model.AuditLog
+import com.example.data.model.BuildingType
 import com.example.data.model.ChatMessage
 import com.example.data.model.CitizenRequest
 import com.example.data.model.CropType
@@ -286,6 +287,24 @@ class ShahryarViewModel(
         val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
         val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
         citizenActions.upgradeHouse(v, u, plot)
+    }
+
+    fun placeBuilding(plot: Plot, building: BuildingType) = runAction("${building.labelFa} با موفقیت ساخته شد!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        citizenActions.placeBuilding(v, u, plot, building)
+    }
+
+    fun upgradeBuilding(plot: Plot) = runAction("ساختمان با موفقیت ارتقا یافت!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        citizenActions.upgradeBuilding(v, u, plot)
+    }
+
+    fun swapPlotContents(source: Plot, target: Plot) = runAction("مکان ساختمان و مزرعه با موفقیت جابه‌جا شد.") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        citizenActions.swapPlotContents(v, u, source, target)
     }
 
     fun joinEvent(event: VillageEvent) = runAction("ثبت‌نام در رویداد انجام شد.") {

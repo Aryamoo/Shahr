@@ -372,7 +372,10 @@ private fun AuthenticatedVillageShell(
                                         onHarvest = viewModel::harvestCrop,
                                         onHelpNeighbor = viewModel::helpNeighbor,
                                         onPurchasePlot = viewModel::purchasePlot,
-                                        onUpgradeHouse = viewModel::upgradeHouse
+                                        onUpgradeHouse = viewModel::upgradeHouse,
+                                        onPlaceBuilding = viewModel::placeBuilding,
+                                        onUpgradeBuilding = viewModel::upgradeBuilding,
+                                        onSwapPlots = viewModel::swapPlotContents
                                     )
                                     AppTab.COMMUNITY -> CommunityScreen(
                                         user = profile,
