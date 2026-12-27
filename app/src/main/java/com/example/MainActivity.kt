@@ -67,6 +67,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FeedbackToastCard
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CommunityScreen
+import com.example.ui.screens.GuestVillageScreen
 import com.example.ui.screens.LeaderPanelScreen
 import com.example.ui.screens.MayorPanelScreen
 import com.example.ui.screens.VillageHomeScreen
@@ -128,6 +129,7 @@ private fun ShahryarAppRoot(isFirebaseReady: Boolean) {
     val credentialManager = remember { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var isGuestMode by remember { mutableStateOf(false) }
     var checkingAutoSignIn by remember { mutableStateOf(Firebase.auth.currentUser == null) }
 
     DisposableEffect(Unit) {
@@ -168,9 +170,18 @@ private fun ShahryarAppRoot(isFirebaseReady: Boolean) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
         }
+        user == null && isGuestMode -> {
+            GuestVillageScreen(
+                onExitToAuth = { isGuestMode = false }
+            )
+        }
         user == null -> {
             AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+                onAuthSuccess = {
+                    isGuestMode = false
+                    currentUser = Firebase.auth.currentUser
+                },
+                onGuestModeClick = { isGuestMode = true }
             )
         }
         else -> {

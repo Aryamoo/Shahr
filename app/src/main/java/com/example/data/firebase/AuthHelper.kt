@@ -113,19 +113,11 @@ fun onGoogleSignInClicked(
                     .addCredentialOption(signInOption)
                     .build()
                 credentialManager.getCredential(activity, primaryRequest).credential
-            } catch (cancel: GetCredentialCancellationException) {
-                Log.w("Auth", "Primary Google Sign-In cancelled/rejected: ${cancel.type} | ${cancel.message}", cancel)
-                val detail = cancel.message?.take(120).orEmpty()
-                if (detail.isNotBlank() && !detail.equals("activity is cancelled by the user.", ignoreCase = true)) {
-                    onAuthError("ورود گوگل انجام نشد (${cancel.type}): $detail")
-                } else {
-                    onAuthError("پنجره ورود گوگل بسته یا توسط سیستم رد شد. اگر حساب را انتخاب کرده‌اید، اتصال اینترنت/VPN و تنظیم Google Play Services را بررسی کنید. (جزئیات: ${detail.ifBlank { "لغو توسط سیستم" }})")
-                }
-                onAuthCancelled()
-                return@launch
             } catch (primaryErr: Exception) {
-                if (primaryErr is CancellationException) throw primaryErr
-                Log.w("Auth", "Primary GetSignInWithGoogleOption failed, trying GetGoogleIdOption fallback", primaryErr)
+                if (primaryErr is CancellationException && primaryErr !is GetCredentialCancellationException) {
+                    throw primaryErr
+                }
+                Log.w("Auth", "Primary GetSignInWithGoogleOption failed (${primaryErr.javaClass.simpleName}: ${primaryErr.message}), trying GetGoogleIdOption fallback")
                 val fallbackOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
                     .setAutoSelectEnabled(false)
@@ -151,15 +143,14 @@ fun onGoogleSignInClicked(
                 onAuthError("نوع اعتبارنامه دریافتی معتبر نیست (${cred.type}).")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Fallback Google Sign-In cancelled: ${e.message}", e)
-            val detail = e.message?.take(120).orEmpty()
-            onAuthError("ورود گوگل لغو یا رد شد: ${detail.ifBlank { "لغو توسط کاربر یا سیستم" }}")
+            Log.w("Auth", "Google Sign-In cancelled/rejected: ${e.message}", e)
+            onAuthError("ورود بومی گوگل توسط سیستم رد یا بسته شد. می‌توانید دکمه «ورود گوگل از طریق مرورگر» را امتحان کنید.")
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             Log.e("Auth", "Firebase signInWithCredential timed out", e)
-            onAuthError("پاسخ سرور احراز هویت گوگل/فایربیس دیر شد (Timeout). اینترنت یا VPN را بررسی و دوباره تلاش کنید.")
+            onAuthError("پاسخ سرور احراز هویت گوگل/فایربیس دیر شد. اینترنت یا VPN را بررسی کنید یا «ورود گوگل از طریق مرورگر» را امتحان نمایید.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             val code = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
@@ -167,6 +158,34 @@ fun onGoogleSignInClicked(
             onAuthError("${e.localizedMessage ?: "ورود با گوگل ناموفق بود."}$suffix")
         }
     }
+}
+
+/**
+ * Browser-based Google OAuth fallback that bypasses Android Credential Manager quirks
+ * on OEM ROMs while producing a real verified Firebase Google user.
+ */
+fun onGoogleWebSignInClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val activity = context.findActivity() ?: run {
+        onAuthError("امکان باز کردن مرورگر برای ورود گوگل وجود ندارد.")
+        return
+    }
+    val provider = com.google.firebase.auth.OAuthProvider.newBuilder("google.com")
+        .addCustomParameter("prompt", "select_account")
+        .build()
+    Firebase.auth.startActivityForSignInWithProvider(activity, provider)
+        .addOnSuccessListener {
+            onAuthSuccess()
+        }
+        .addOnFailureListener { e ->
+            Log.e("Auth", "Browser Google OAuth failed", e)
+            val code = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
+            val suffix = if (!code.isNullOrBlank()) " [$code]" else ""
+            onAuthError("ورود از طریق مرورگر ناموفق بود: ${e.localizedMessage ?: "خطای نامشخص"}$suffix")
+        }
 }
 
 fun signOutFromGoogle(
