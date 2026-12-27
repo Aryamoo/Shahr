@@ -70,7 +70,7 @@ import com.example.ui.screens.CommunityScreen
 import com.example.ui.screens.GuestVillageScreen
 import com.example.ui.screens.LeaderPanelScreen
 import com.example.ui.screens.MayorPanelScreen
-import com.example.ui.screens.VillageHomeScreen
+import com.example.ui.screens.HayDayFarmScreen
 import com.example.ui.screens.VillageOnboardingScreen
 import com.example.ui.state.UiState
 import com.example.ui.theme.ShahryarTheme
@@ -328,55 +328,93 @@ private fun AuthenticatedVillageShell(
                 )
             } else {
                 val activeVillage = village!!
-                val availableTabs = remember(profile.parsedRole) {
-                    buildList {
-                        add(AppTab.HOME)
-                        add(AppTab.COMMUNITY)
-                        if (profile.parsedRole == UserRole.MAYOR || profile.parsedRole == UserRole.LEADER) {
-                            add(AppTab.MAYOR)
-                        }
-                        if (profile.parsedRole == UserRole.LEADER) {
-                            add(AppTab.LEADER)
-                        }
-                    }
-                }
-                var currentTab by remember { mutableStateOf(AppTab.HOME) }
-                if (currentTab !in availableTabs) currentTab = AppTab.HOME
-
-                if (currentTab != AppTab.HOME) {
-                    BackHandler { currentTab = AppTab.HOME }
+                val farms by viewModel.villageFarms.collectAsStateWithLifecycle()
+                val roadsideListings by viewModel.roadsideListings.collectAsStateWithLifecycle()
+                val visitingFarmerId by viewModel.visitingFarmerId.collectAsStateWithLifecycle()
+                val truckDispatchSeq by viewModel.truckDispatchSeq.collectAsStateWithLifecycle()
+                val myFarm = remember(farms, profile.userId, profile.displayName, activeVillage.villageId) {
+                    farms.firstOrNull { it.ownerId == profile.userId }
+                        ?: com.example.data.model.FarmDefaults.starterFarm(
+                            ownerId = profile.userId,
+                            ownerName = profile.displayName.ifBlank { "کشاورز" },
+                            villageId = activeVillage.villageId
+                        )
                 }
 
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val isExpanded = maxWidth >= 700.dp
+                var activeOverlay by remember { mutableStateOf<AppTab>(AppTab.HOME) }
+                if (activeOverlay != AppTab.HOME) {
+                    BackHandler { activeOverlay = AppTab.HOME }
+                }
 
-                    val contentBody: @Composable (Modifier) -> Unit = { mod ->
-                        Column(modifier = mod.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    HayDayFarmScreen(
+                        user = profile,
+                        myFarm = myFarm,
+                        allFarms = farms.ifEmpty { listOf(myFarm) },
+                        visitingFarmerId = visitingFarmerId,
+                        roadsideListings = roadsideListings,
+                        notifications = notifications,
+                        feedback = feedback,
+                        truckDispatchSeq = truckDispatchSeq,
+                        isGuest = false,
+                        onDismissFeedback = viewModel::clearFeedback,
+                        onPlantBatch = viewModel::plantFarmFields,
+                        onHarvestBatch = viewModel::harvestFarmFields,
+                        onPenClick = viewModel::handlePenClick,
+                        onQueueRecipe = viewModel::queueMachineRecipe,
+                        onCollectMachineReady = viewModel::collectMachineReady,
+                        onDeliverOrder = viewModel::deliverTruckOrder,
+                        onWaterNeighborField = viewModel::waterNeighborFarmField,
+                        onLikeNeighbor = viewModel::likeNeighborFarm,
+                        onCreateListing = viewModel::createRoadsideListing,
+                        onBuyListing = viewModel::buyRoadsideListing,
+                        onVisitNeighbor = viewModel::visitNeighbor,
+                        onReturnHome = viewModel::returnHome,
+                        onOpenCommunity = { activeOverlay = AppTab.COMMUNITY },
+                        onOpenMayor = if (profile.parsedRole == UserRole.MAYOR || profile.parsedRole == UserRole.LEADER) {
+                            { activeOverlay = AppTab.MAYOR }
+                        } else null,
+                        onOpenLeader = if (profile.parsedRole == UserRole.LEADER) {
+                            { activeOverlay = AppTab.LEADER }
+                        } else null
+                    )
+
+                    if (activeOverlay != AppTab.HOME) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .windowInsetsPadding(WindowInsets.safeDrawing)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                androidx.compose.material3.TextButton(onClick = { activeOverlay = AppTab.HOME }) {
+                                    Text("بازگشت به مزرعه")
+                                }
+                                Text(
+                                    text = activeOverlay.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             AnimatedVisibility(visible = feedback != null) {
                                 feedback?.let { banner ->
                                     FeedbackToastCard(
                                         banner = banner,
                                         onDismiss = viewModel::clearFeedback,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                                     )
                                 }
                             }
                             Box(modifier = Modifier.weight(1f)) {
-                                when (currentTab) {
-                                    AppTab.HOME -> VillageHomeScreen(
-                                        user = profile,
-                                        village = activeVillage,
-                                        plots = plots,
-                                        notifications = notifications,
-                                        onPlant = viewModel::plantCrop,
-                                        onHarvest = viewModel::harvestCrop,
-                                        onHelpNeighbor = viewModel::helpNeighbor,
-                                        onPurchasePlot = viewModel::purchasePlot,
-                                        onUpgradeHouse = viewModel::upgradeHouse,
-                                        onPlaceBuilding = viewModel::placeBuilding,
-                                        onUpgradeBuilding = viewModel::upgradeBuilding,
-                                        onSwapPlots = viewModel::swapPlotContents
-                                    )
+                                when (activeOverlay) {
+                                    AppTab.HOME -> Unit
                                     AppTab.COMMUNITY -> CommunityScreen(
                                         user = profile,
                                         chatMessages = chat,
@@ -436,62 +474,6 @@ private fun AuthenticatedVillageShell(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    if (isExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background)
-                                .windowInsetsPadding(WindowInsets.safeDrawing)
-                        ) {
-                            NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxHeight()
-                            ) {
-                                availableTabs.forEach { tab ->
-                                    NavigationRailItem(
-                                        selected = currentTab == tab,
-                                        onClick = { currentTab = tab },
-                                        icon = {
-                                            Icon(
-                                                if (currentTab == tab) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.label
-                                            )
-                                        },
-                                        label = { Text(tab.label) }
-                                    )
-                                }
-                            }
-                            contentBody(Modifier.weight(1f))
-                        }
-                    } else {
-                        Scaffold(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            contentWindowInsets = WindowInsets.safeDrawing,
-                            bottomBar = {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    windowInsets = WindowInsets.navigationBars
-                                ) {
-                                    availableTabs.forEach { tab ->
-                                        NavigationBarItem(
-                                            selected = currentTab == tab,
-                                            onClick = { currentTab = tab },
-                                            icon = {
-                                                Icon(
-                                                    if (currentTab == tab) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = tab.label
-                                                )
-                                            },
-                                            label = { Text(tab.label) }
-                                        )
-                                    }
-                                }
-                            }
-                        ) { innerPadding ->
-                            contentBody(Modifier.padding(innerPadding))
                         }
                     }
                 }

@@ -749,3 +749,91 @@ test("Isometric swap: atomic swap between own plots succeeds; cross-owner or tam
   await assertFails(timerCheatBatch.commit());
 });
 
+test("Hay Day farms: neighbor can read, water, and like, but cannot steal inventory or alter fields size", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  const mayorDb = testEnv.authenticatedContext(MAYOR_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const farmRef = citizenDb.collection("villages").doc(VILLAGE_ID).collection("farms").doc(CITIZEN_UID);
+
+  const starterFarm = {
+    ownerId: CITIZEN_UID,
+    ownerName: "شهروند",
+    villageId: VILLAGE_ID,
+    farmLevel: 1,
+    xp: 10,
+    siloCapacity: 50,
+    barnCapacity: 50,
+    inventory: { wheat: 6 },
+    fieldsRaw: [
+      { id: "f_0_0", gridCol: 0, gridRow: 0, cropKey: "wheat", plantedAtMs: Date.now() - 4000, readyAtMs: Date.now() + 20000, watered: false, wateredBy: "" },
+      { id: "f_1_0", gridCol: 1, gridRow: 0, cropKey: "none", plantedAtMs: 0, readyAtMs: 0, watered: false, wateredBy: "" },
+    ],
+    pensRaw: [{ id: "pen_chicken", kind: "chicken", count: 3, status: "hungry", readyAtMs: 0 }],
+    machinesRaw: [{ id: "m_mill", kind: "mill", queue: [] }],
+    ordersRaw: [],
+    likes: 0,
+    lastActiveMs: Date.now(),
+    truckReturnAtMs: 0,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await assertSucceeds(farmRef.set(starterFarm));
+
+  // Outsider cannot read farm
+  await assertFails(outsiderDb.collection("villages").doc(VILLAGE_ID).collection("farms").doc(CITIZEN_UID).get());
+  // Neighbor (mayor) can read, water, and like
+  const neighborRef = mayorDb.collection("villages").doc(VILLAGE_ID).collection("farms").doc(CITIZEN_UID);
+  await assertSucceeds(neighborRef.get());
+  await assertSucceeds(neighborRef.update({
+    fieldsRaw: [
+      { ...starterFarm.fieldsRaw[0], watered: true, wateredBy: MAYOR_UID },
+      starterFarm.fieldsRaw[1],
+    ],
+    updatedAt: ts,
+  }));
+  await assertSucceeds(neighborRef.update({ likes: 1, updatedAt: ts }));
+  // Neighbor cannot overwrite inventory
+  await assertFails(neighborRef.update({ inventory: { wheat: 999 }, updatedAt: ts }));
+  // Neighbor cannot jump likes by +10
+  await assertFails(neighborRef.update({ likes: 11, updatedAt: ts }));
+  // Neighbor cannot delete fields
+  await assertFails(neighborRef.update({ fieldsRaw: [], updatedAt: ts }));
+});
+
+test("Roadside shop: atomic purchase succeeds with coin deduction, free grab and seller self-buy fail", async () => {
+  await seedVillageAndRoles();
+  const ts = pastDate(1000);
+  const citizenDb = testEnv.authenticatedContext(CITIZEN_UID).firestore();
+  const mayorDb = testEnv.authenticatedContext(MAYOR_UID).firestore();
+
+  const listingRef = citizenDb.collection("villages").doc(VILLAGE_ID).collection("roadsideListings").doc("rs_001");
+  await assertSucceeds(listingRef.set({
+    villageId: VILLAGE_ID,
+    sellerId: CITIZEN_UID,
+    sellerName: "شهروند",
+    itemKey: "bread",
+    quantity: 2,
+    priceCoins: 80,
+    status: "open",
+    buyerId: "",
+    buyerName: "",
+    createdAt: ts,
+    updatedAt: ts,
+  }));
+
+  // Seller cannot self-buy
+  await assertFails(listingRef.update({ status: "sold", buyerId: CITIZEN_UID, buyerName: "شهروند", updatedAt: ts }));
+  // Buyer cannot grab without paying coins
+  const mayorListingRef = mayorDb.collection("villages").doc(VILLAGE_ID).collection("roadsideListings").doc("rs_001");
+  await assertFails(mayorListingRef.update({ status: "sold", buyerId: MAYOR_UID, buyerName: "شهردار", updatedAt: ts }));
+
+  // Atomic purchase deducting 80 coins succeeds
+  const batch = mayorDb.batch();
+  batch.update(mayorListingRef, { status: "sold", buyerId: MAYOR_UID, buyerName: "شهردار", updatedAt: ts });
+  batch.update(mayorDb.collection("users").doc(MAYOR_UID), { coins: 170, score: 15, updatedAt: ts });
+  await assertSucceeds(batch.commit());
+});
+
+

@@ -88,13 +88,47 @@ fun attemptAutoSignIn(
     }
 }
 
+@Suppress("DEPRECATION")
+fun getAppSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val certBytes: ByteArray? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sig = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners?.firstOrNull()
+            } else {
+                signingInfo?.signingCertificateHistory?.firstOrNull()
+            }
+            sig?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        }
+        if (certBytes == null) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (e: Exception) {
+        Log.w("Auth", "Could not read signing SHA-1: ${e.message}")
+        null
+    }
+}
+
+private fun isDeveloperConsoleError(t: Throwable): Boolean {
+    val msg = t.message.orEmpty()
+    return msg.contains("28444") ||
+        msg.contains("Developer console", ignoreCase = true) ||
+        msg.contains("DEVELOPER_ERROR", ignoreCase = true)
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: () -> Unit = {},
+    onSha1Diagnostic: (String?) -> Unit = {}
 ) {
     val activity = context.findActivity() ?: run {
         onAuthError("امکان باز کردن پنجره ورود گوگل در این حالت وجود ندارد.")
@@ -117,6 +151,25 @@ fun onGoogleSignInClicked(
                 if (primaryErr is CancellationException && primaryErr !is GetCredentialCancellationException) {
                     throw primaryErr
                 }
+                if (isDeveloperConsoleError(primaryErr)) {
+                    Log.w("Auth", "One Tap/Credential Manager returned 28444; auto-falling back to browser Google OAuth")
+                    val sha1 = getAppSigningSha1(context)
+                    onSha1Diagnostic(sha1)
+                    onGoogleWebSignInClicked(
+                        context = context,
+                        onAuthSuccess = {
+                            onSha1Diagnostic(null)
+                            onAuthSuccess()
+                        },
+                        onAuthError = { webErr ->
+                            onAuthError(
+                                "ورود بومی گوگل به دلیل خطای 28444 (عدم تطابق SHA-1 یا تنظیمات کنسول گوگل) انجام نشد. " +
+                                    "ورود مرورگری نیز ناموفق بود: $webErr"
+                            )
+                        }
+                    )
+                    return@launch
+                }
                 Log.w("Auth", "Primary GetSignInWithGoogleOption failed (${primaryErr.javaClass.simpleName}: ${primaryErr.message}), trying GetGoogleIdOption fallback")
                 val fallbackOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
@@ -135,6 +188,7 @@ fun onGoogleSignInClicked(
                     Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 }
                 if (authResult.user != null) {
+                    onSha1Diagnostic(null)
                     onAuthSuccess()
                 } else {
                     onAuthError("پاسخ احراز هویت گوگل خالی بود. دوباره تلاش کنید.")
@@ -144,7 +198,7 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled/rejected: ${e.message}", e)
-            onAuthError("ورود بومی گوگل توسط سیستم رد یا بسته شد. می‌توانید دکمه «ورود گوگل از طریق مرورگر» را امتحان کنید.")
+            onAuthError("ورود بومی گوگل توسط سیستم رد یا بسته شد. دکمه «ورود گوگل از طریق مرورگر» را امتحان کنید.")
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
@@ -153,16 +207,34 @@ fun onGoogleSignInClicked(
             onAuthError("پاسخ سرور احراز هویت گوگل/فایربیس دیر شد. اینترنت یا VPN را بررسی کنید یا «ورود گوگل از طریق مرورگر» را امتحان نمایید.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            val code = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
-            val suffix = if (!code.isNullOrBlank()) " [$code]" else ""
-            onAuthError("${e.localizedMessage ?: "ورود با گوگل ناموفق بود."}$suffix")
+            if (isDeveloperConsoleError(e)) {
+                val sha1 = getAppSigningSha1(context)
+                onSha1Diagnostic(sha1)
+                onGoogleWebSignInClicked(
+                    context = context,
+                    onAuthSuccess = {
+                        onSha1Diagnostic(null)
+                        onAuthSuccess()
+                    },
+                    onAuthError = { webErr ->
+                        onAuthError(
+                            "ورود بومی با خطای 28444 رد شد (تنظیمات SHA-1 یا OAuth در کنسول). " +
+                                "ورود مرورگری نیز ناموفق بود: $webErr"
+                        )
+                    }
+                )
+            } else {
+                val code = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
+                val suffix = if (!code.isNullOrBlank()) " [$code]" else ""
+                onAuthError("${e.localizedMessage ?: "ورود با گوگل ناموفق بود."}$suffix")
+            }
         }
     }
 }
 
 /**
  * Browser-based Google OAuth fallback that bypasses Android Credential Manager quirks
- * on OEM ROMs while producing a real verified Firebase Google user.
+ * on OEM ROMs and SHA-1 mismatches while producing a real verified Firebase Google user.
  */
 fun onGoogleWebSignInClicked(
     context: Context,

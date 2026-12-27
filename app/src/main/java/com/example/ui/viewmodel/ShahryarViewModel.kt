@@ -27,8 +27,17 @@ import com.example.data.model.VillageBiome
 import com.example.data.model.VillageEvent
 import com.example.data.model.VillageNotification
 import com.example.data.model.VillageSeason
+import com.example.data.model.AnimalPen
+import com.example.data.model.FarmDefaults
+import com.example.data.model.FarmItem
+import com.example.data.model.FarmState
+import com.example.data.model.MachineKind
+import com.example.data.model.ProductionRecipe
+import com.example.data.model.RoadsideListing
+import com.example.data.model.TruckOrder
 import com.example.data.model.VillageWeather
 import com.example.data.repository.CitizenActionsRepository
+import com.example.data.repository.FarmRepository
 import com.example.data.repository.GovernanceRepository
 import com.example.data.repository.ShahryarRepository
 import com.example.domain.DatasetExportFilter
@@ -63,6 +72,7 @@ class ShahryarViewModel(
     private val repo = ShahryarRepository(db)
     private val citizenActions = CitizenActionsRepository(db, repo.events)
     private val governance = GovernanceRepository(db, repo.events)
+    private val farmRepo = FarmRepository(db, repo.events)
 
     private val _feedback = MutableStateFlow<FeedbackBanner?>(null)
     val feedback: StateFlow<FeedbackBanner?> = _feedback.asStateFlow()
@@ -194,8 +204,36 @@ class ShahryarViewModel(
             if (vid.isBlank() || !leader) flowOf(emptyList()) else repo.observeMlExports(currentUserId, vid)
         }.toSafeList()
 
+    val villageFarms: StateFlow<List<FarmState>> = villageIdFlow.flatMapLatest { vid ->
+        if (vid.isBlank()) flowOf(emptyList()) else farmRepo.observeVillageFarms(vid)
+    }.toSafeList()
+
+    val roadsideListings: StateFlow<List<RoadsideListing>> = villageIdFlow.flatMapLatest { vid ->
+        if (vid.isBlank()) flowOf(emptyList()) else farmRepo.observeRoadsideListings(vid)
+    }.toSafeList()
+
+    private val _visitingFarmerId = MutableStateFlow<String?>(null)
+    val visitingFarmerId: StateFlow<String?> = _visitingFarmerId.asStateFlow()
+
+    private val _truckDispatchSeq = MutableStateFlow(0)
+    val truckDispatchSeq: StateFlow<Int> = _truckDispatchSeq.asStateFlow()
+
+    private val _ensuredFarmKey = MutableStateFlow("")
+
     init {
         retryEnsureProfile()
+        viewModelScope.launch {
+            villageState.collect { v ->
+                val u = userOrNull()
+                if (v != null && u != null && u.villageId == v.villageId) {
+                    val key = "${v.villageId}_${u.userId}"
+                    if (_ensuredFarmKey.value != key) {
+                        _ensuredFarmKey.value = key
+                        farmRepo.ensureMyFarm(v, u)
+                    }
+                }
+            }
+        }
     }
 
     fun retryEnsureProfile() {
@@ -256,6 +294,195 @@ class ShahryarViewModel(
 
     fun deletePrivatePii() = runAction("داده‌های شخصی حذف شد و تاریخچه رفتاری ناشناس باقی ماند.") {
         repo.deletePrivatePii()
+    }
+
+    // --- Hay Day Multiplayer Farm Actions ---
+    fun myFarmOrStarter(): FarmState {
+        val existing = villageFarms.value.firstOrNull { it.ownerId == currentUserId }
+        if (existing != null) return existing
+        val u = userOrNull()
+        val v = villageState.value
+        return FarmDefaults.starterFarm(
+            ownerId = currentUserId,
+            ownerName = u?.displayName?.ifBlank { "کشاورز" } ?: "کشاورز",
+            villageId = v?.villageId.orEmpty()
+        )
+    }
+
+    fun visitNeighbor(farmerId: String) {
+        _visitingFarmerId.value = if (farmerId == currentUserId) null else farmerId
+    }
+
+    fun returnHome() {
+        _visitingFarmerId.value = null
+    }
+
+    fun plantFarmFields(fieldIds: List<String>, crop: FarmItem) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        val now = System.currentTimeMillis()
+        val targets = farm.fields.filter { it.id in fieldIds && it.isEmpty }
+        if (targets.isEmpty()) return@runAction Result.success("زمینی برای کاشت خالی نبود.")
+        val totalCost = crop.seedCost * targets.size
+        if (u.coins < totalCost) return@runAction Result.failure(IllegalStateException("سکه کافی نیست ($totalCost سکه لازم است)."))
+        val nextFields = farm.fields.map { f ->
+            if (f.id in targets.map { it.id }.toSet()) f.copy(
+                cropKey = crop.key,
+                plantedAtMs = now,
+                readyAtMs = now + crop.growDurationMs,
+                watered = false,
+                wateredBy = ""
+            ) else f
+        }
+        val nextFarm = farm.withUpdates(fields = nextFields, xpDelta = 3L * targets.size)
+        farmRepo.saveFarm(v, u, nextFarm, coinsDelta = -totalCost, xpDelta = 3L * targets.size, reason = "plant_batch")
+            .map { "${targets.size} زمین ${crop.labelFa} کاشته شد!" }
+    }
+
+    fun harvestFarmFields(fieldIds: List<String>) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        val now = System.currentTimeMillis()
+        val targets = farm.fields.filter { it.id in fieldIds && it.isReady(now) }
+        if (targets.isEmpty()) return@runAction Result.success("محصول آماده‌ای پیدا نشد.")
+        val nextInv = farm.inventory.toMutableMap()
+        var xpGain = 0L
+        var scoreGain = 0L
+        val targetSet = targets.map { it.id }.toSet()
+        targets.forEach { f ->
+            val c = f.crop ?: return@forEach
+            val yieldQty = if (f.watered) 3L else 2L
+            nextInv[c.key] = (nextInv[c.key] ?: 0L) + yieldQty
+            xpGain += c.xpReward
+            scoreGain += 3L
+        }
+        val nextFields = farm.fields.map { f ->
+            if (f.id in targetSet) f.copy(cropKey = "none", plantedAtMs = 0L, readyAtMs = 0L, watered = false, wateredBy = "") else f
+        }
+        val nextFarm = farm.withUpdates(inventory = nextInv, fields = nextFields, xpDelta = xpGain)
+        farmRepo.saveFarm(v, u, nextFarm, scoreDelta = scoreGain, xpDelta = xpGain, reason = "harvest_batch")
+            .map { "${targets.size} زمین برداشت شد (+$xpGain XP)!" }
+    }
+
+    fun handlePenClick(pen: AnimalPen) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        val now = System.currentTimeMillis()
+        val status = pen.effectiveStatus(now)
+        val nextInv = farm.inventory.toMutableMap()
+        when (status) {
+            "ready" -> {
+                val prod = pen.kind.productItem
+                nextInv[prod.key] = (nextInv[prod.key] ?: 0L) + pen.kind.productYield
+                val nextPens = farm.pens.map { if (it.id == pen.id) it.copy(status = "hungry", readyAtMs = 0L) else it }
+                val nextFarm = farm.withUpdates(inventory = nextInv, pens = nextPens, xpDelta = prod.xpReward)
+                farmRepo.saveFarm(v, u, nextFarm, scoreDelta = 5L, xpDelta = prod.xpReward, reason = "pen_collect")
+                    .map { "${pen.kind.productYield} ${prod.labelFa} جمع‌آوری شد!" }
+            }
+            "hungry" -> {
+                val feed = pen.kind.feedItem
+                val have = farm.countOf(feed)
+                if (have < 1L) return@runAction Result.failure(IllegalStateException("${feed.labelFa} کافی ندارید — از آسیاب تولید کنید."))
+                nextInv[feed.key] = have - 1L
+                val nextPens = farm.pens.map { if (it.id == pen.id) it.copy(status = "producing", readyAtMs = now + pen.kind.produceDurationMs) else it }
+                val nextFarm = farm.withUpdates(inventory = nextInv, pens = nextPens, xpDelta = 4L)
+                farmRepo.saveFarm(v, u, nextFarm, xpDelta = 4L, reason = "pen_feed")
+                    .map { "به ${pen.kind.labelFa} غذا داده شد!" }
+            }
+            else -> Result.success("${pen.kind.labelFa} در حال تولید است...")
+        }
+    }
+
+    fun queueMachineRecipe(recipe: ProductionRecipe) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        if (recipe.inputs.any { (item, qty) -> farm.countOf(item) < qty }) {
+            return@runAction Result.failure(IllegalStateException("مواد اولیه کافی نیست."))
+        }
+        val nextInv = farm.inventory.toMutableMap()
+        recipe.inputs.forEach { (item, qty) -> nextInv[item.key] = ((nextInv[item.key] ?: 0L) - qty).coerceAtLeast(0L) }
+        val now = System.currentTimeMillis()
+        val nextMachines = farm.machines.map { m ->
+            if (m.kind == recipe.machine) {
+                val start = maxOf(now, m.queue.maxOfOrNull { it.readyAtMs } ?: now)
+                m.copy(queue = m.queue + com.example.data.model.MachineQueueItem(recipe.id, start, start + recipe.durationMs))
+            } else m
+        }
+        val nextFarm = farm.withUpdates(inventory = nextInv, machines = nextMachines, xpDelta = 3L)
+        farmRepo.saveFarm(v, u, nextFarm, xpDelta = 3L, reason = "machine_queue")
+            .map { "${recipe.labelFa} به صف تولید اضافه شد!" }
+    }
+
+    fun collectMachineReady(kind: MachineKind) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        val now = System.currentTimeMillis()
+        val target = farm.machines.firstOrNull { it.kind == kind } ?: return@runAction Result.success("آماده‌ای وجود ندارد.")
+        val (readyItems, remaining) = target.queue.partition { it.isReady(now) }
+        if (readyItems.isEmpty()) return@runAction Result.success("آماده‌ای وجود ندارد.")
+        val nextInv = farm.inventory.toMutableMap()
+        var xpGain = 0L
+        readyItems.forEach { qi ->
+            val r = com.example.data.model.FarmCatalog.recipeById(qi.recipeId) ?: return@forEach
+            nextInv[r.output.key] = (nextInv[r.output.key] ?: 0L) + r.outputQty
+            xpGain += r.xp
+        }
+        val nextMachines = farm.machines.map { if (it.kind == kind) it.copy(queue = remaining) else it }
+        val nextFarm = farm.withUpdates(inventory = nextInv, machines = nextMachines, xpDelta = xpGain)
+        farmRepo.saveFarm(v, u, nextFarm, scoreDelta = 6L * readyItems.size, xpDelta = xpGain, reason = "machine_collect")
+            .map { "${readyItems.size} محصول از ${kind.labelFa} برداشته شد!" }
+    }
+
+    fun deliverTruckOrder(order: TruckOrder) = runAction(null) {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val farm = myFarmOrStarter()
+        val item = order.item ?: return@runAction Result.failure(IllegalStateException("کالا نامعتبر است."))
+        val owned = farm.countOf(item)
+        if (owned < order.quantity) return@runAction Result.failure(IllegalStateException("موجودی ${item.labelFa} کافی نیست."))
+        val nextInv = farm.inventory.toMutableMap()
+        nextInv[item.key] = owned - order.quantity
+        val replacement = FarmDefaults.randomOrder(System.currentTimeMillis() + order.hashCode())
+        val nextOrders = farm.orders.map { if (it.id == order.id) replacement else it }
+        val nextFarm = farm.withUpdates(inventory = nextInv, orders = nextOrders, xpDelta = order.xpReward, truckReturnAtMs = System.currentTimeMillis() + 4500L)
+        farmRepo.saveFarm(v, u, nextFarm, coinsDelta = order.coinReward, scoreDelta = 15L, xpDelta = order.xpReward, reason = "truck_deliver")
+            .onSuccess { _truckDispatchSeq.value += 1 }
+            .map { "کامیون ارسال شد! (+${order.coinReward} سکه و +${order.xpReward} XP)" }
+    }
+
+    fun waterNeighborFarmField(fieldId: String) = runAction("مزرعه همسایه آبیاری شد (+۱۵ سکه و +۱۰ XP)!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val nId = _visitingFarmerId.value ?: return@runAction Result.failure(IllegalStateException("همسایه‌ای انتخاب نشده است."))
+        val nf = villageFarms.value.firstOrNull { it.ownerId == nId }
+            ?: return@runAction Result.failure(IllegalStateException("مزرعه همسایه یافت نشد."))
+        farmRepo.waterNeighborField(v, u, nf, fieldId)
+    }
+
+    fun likeNeighborFarm() = runAction("لایک شما برای همسایه ثبت شد!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        val nId = _visitingFarmerId.value ?: return@runAction Result.failure(IllegalStateException("همسایه‌ای انتخاب نشده است."))
+        val nf = villageFarms.value.firstOrNull { it.ownerId == nId }
+            ?: return@runAction Result.failure(IllegalStateException("مزرعه همسایه یافت نشد."))
+        farmRepo.likeNeighborFarm(v, u, nf)
+    }
+
+    fun createRoadsideListing(item: FarmItem, quantity: Long, priceCoins: Long) = runAction("کالا در غرفه فروش قرار گرفت!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        farmRepo.createRoadsideListing(v, u, myFarmOrStarter(), item, quantity, priceCoins)
+    }
+
+    fun buyRoadsideListing(listing: RoadsideListing) = runAction("خرید موفق از غرفه همسایه!") {
+        val v = villageState.value ?: return@runAction Result.failure(IllegalStateException("روستا یافت نشد."))
+        val u = userOrNull() ?: return@runAction Result.failure(IllegalStateException("کاربر یافت نشد."))
+        farmRepo.buyRoadsideListing(v, u, myFarmOrStarter(), listing)
     }
 
     // --- Citizen Gameplay ---

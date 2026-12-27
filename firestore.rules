@@ -865,6 +865,90 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['readFlag']);
         allow delete: if false;
       }
+
+      // 3q. Hay Day Multiplayer Farms (shared read within village, owner full edit, neighbor water/like only)
+      match /farms/{ownerId} {
+        function isValidFarm(data) {
+          return isShortString(data.ownerId, 1, 128) &&
+            isShortString(data.ownerName, 1, 60) &&
+            isShortString(data.villageId, 1, 128) &&
+            data.farmLevel is int && data.farmLevel >= 1 && data.farmLevel <= 100 &&
+            data.xp is int && data.xp >= 0 && data.xp <= 100000000 &&
+            data.siloCapacity is int && data.siloCapacity >= 10 && data.siloCapacity <= 5000 &&
+            data.barnCapacity is int && data.barnCapacity >= 10 && data.barnCapacity <= 5000 &&
+            data.inventory is map &&
+            data.fieldsRaw is list && data.fieldsRaw.size() <= 36 &&
+            data.pensRaw is list && data.pensRaw.size() <= 12 &&
+            data.machinesRaw is list && data.machinesRaw.size() <= 12 &&
+            data.ordersRaw is list && data.ordersRaw.size() <= 12 &&
+            data.likes is int && data.likes >= 0 &&
+            isValidTimestamp(data.updatedAt);
+        }
+
+        allow get, list: if isVillageMember(villageId);
+
+        allow create: if isValidId(villageId) && isValidId(ownerId) && isSignedIn() &&
+          ownerId == request.auth.uid &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().villageId == villageId &&
+          isValidFarm(incoming()) &&
+          isVillageMember(villageId) && notBanned();
+
+        allow update: if isValidId(villageId) && isValidId(ownerId) && isSignedIn() &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().villageId == existing().villageId &&
+          isValidFarm(incoming()) &&
+          (
+            (ownerId == request.auth.uid &&
+              incoming().likes >= existing().likes &&
+              incoming().likes <= existing().likes + 1) ||
+            (ownerId != request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['fieldsRaw', 'likes', 'updatedAt']) &&
+              incoming().fieldsRaw.size() == existing().fieldsRaw.size() &&
+              incoming().likes >= existing().likes &&
+              incoming().likes <= existing().likes + 1)
+          ) &&
+          isVillageMember(villageId) && notBanned();
+
+        allow delete: if false;
+      }
+
+      // 3r. Roadside Shop Listings (atomic purchase with coin deduction check)
+      match /roadsideListings/{listingId} {
+        allow get, list: if isVillageMember(villageId);
+
+        allow create: if isValidId(villageId) && isValidId(listingId) && isSignedIn() &&
+          incoming().villageId == villageId &&
+          incoming().sellerId == request.auth.uid &&
+          incoming().status == 'open' &&
+          incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 50 &&
+          incoming().priceCoins is int && incoming().priceCoins >= 1 && incoming().priceCoins <= 50000 &&
+          isShortString(incoming().itemKey, 1, 40) &&
+          isShortString(incoming().sellerName, 1, 60) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isVillageMember(villageId) && notBanned();
+
+        allow update: if isValidId(villageId) && isValidId(listingId) && isSignedIn() &&
+          existing().status == 'open' &&
+          incoming().status == 'sold' &&
+          existing().sellerId != request.auth.uid &&
+          incoming().buyerId == request.auth.uid &&
+          incoming().villageId == existing().villageId &&
+          incoming().sellerId == existing().sellerId &&
+          incoming().priceCoins == existing().priceCoins &&
+          incoming().quantity == existing().quantity &&
+          incoming().itemKey == existing().itemKey &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'buyerId', 'buyerName', 'updatedAt']) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isVillageMember(villageId) && notBanned() &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.coins <= myUserDoc().coins - existing().priceCoins;
+
+        allow delete: if isValidId(villageId) && isValidId(listingId) && isSignedIn() &&
+          existing().sellerId == request.auth.uid &&
+          existing().status == 'open' &&
+          isVillageMember(villageId);
+      }
     }
   }
 }

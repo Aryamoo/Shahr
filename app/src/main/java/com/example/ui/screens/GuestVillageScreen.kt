@@ -1,59 +1,32 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import com.example.data.model.BuildingType
-import com.example.data.model.CropType
-import com.example.data.model.Plot
+import com.example.data.model.FarmCatalog
+import com.example.data.model.FarmDefaults
+import com.example.data.model.FarmField
+import com.example.data.model.FarmItem
+import com.example.data.model.MachineQueueItem
+import com.example.data.model.RoadsideListing
 import com.example.data.model.UserProfile
 import com.example.data.model.UserRole
-import com.example.data.model.Village
-import com.example.data.model.VillageBiome
 import com.example.data.model.VillageNotification
-import com.example.data.model.VillageSeason
-import com.example.data.model.VillageWeather
-import com.example.domain.EconomyValidator
-import com.example.ui.components.FeedbackToastCard
 import com.example.ui.state.FeedbackBanner
-import com.example.ui.theme.SaffronContainer
-import com.example.ui.theme.SaffronGold
-import com.example.ui.theme.TurquoisePrimary
+import java.util.UUID
 
 private const val GUEST_UID = "guest_local"
-private const val NEIGHBOR_UID = "neighbor_local"
 private const val GUEST_VILLAGE_ID = "guest_village_local"
+private const val DEMO_NEIGHBOR_1 = "demo_n1"
+private const val DEMO_NEIGHBOR_2 = "demo_n2"
 
 /**
- * Offline local sandbox village for Guest Mode.
+ * Offline local sandbox running the exact same full-screen Hay Day landscape farm
+ * plus two demo neighbors so guests can test visiting, watering, liking, and trading.
  * Never calls signInAnonymously() and never reads or writes Firestore.
  */
 @Composable
@@ -61,6 +34,8 @@ fun GuestVillageScreen(
     onExitToAuth: () -> Unit
 ) {
     BackHandler { onExitToAuth() }
+
+    val now0 = remember { System.currentTimeMillis() }
 
     var guestUser by remember {
         mutableStateOf(
@@ -70,362 +45,284 @@ fun GuestVillageScreen(
                 displayName = "مهمان شهریار",
                 role = UserRole.CITIZEN.key,
                 villageId = GUEST_VILLAGE_ID,
-                coins = 420L,
-                score = 10L,
-                xp = 0L,
+                coins = 460L,
+                score = 15L,
+                xp = 15L,
                 energy = 100L,
                 houseLevel = 1L
             )
         )
     }
 
-    var guestVillage by remember {
+    var myFarm by remember {
+        mutableStateOf(FarmDefaults.starterFarm(GUEST_UID, "مهمان شهریار", GUEST_VILLAGE_ID, now0))
+    }
+
+    var neighbor1 by remember {
+        val base = FarmDefaults.starterFarm(DEMO_NEIGHBOR_1, "سارا باغدار", GUEST_VILLAGE_ID, now0)
+        val fields = base.fields.mapIndexed { idx, f ->
+            when (idx) {
+                0, 1, 2 -> FarmField(f.id, f.gridCol, f.gridRow, FarmItem.SAFFRON.key, now0 - 5000L, now0 + 55_000L)
+                4, 5 -> FarmField(f.id, f.gridCol, f.gridRow, FarmItem.POMEGRANATE.key, now0 - 8000L, now0 + 48_000L)
+                else -> f
+            }
+        }
+        mutableStateOf(base.withUpdates(fields = fields, likes = 14L).copy(farmLevel = 4L))
+    }
+
+    var neighbor2 by remember {
+        val base = FarmDefaults.starterFarm(DEMO_NEIGHBOR_2, "امیر نانوا", GUEST_VILLAGE_ID, now0)
+        val fields = base.fields.mapIndexed { idx, f ->
+            if (idx in 0..3) FarmField(f.id, f.gridCol, f.gridRow, FarmItem.OLIVE.key, now0 - 6000L, now0 + 52_000L) else f
+        }
+        mutableStateOf(base.withUpdates(fields = fields, likes = 9L).copy(farmLevel = 3L))
+    }
+
+    var listings by remember {
         mutableStateOf(
-            Village(
-                id = GUEST_VILLAGE_ID,
-                villageId = GUEST_VILLAGE_ID,
-                name = "روستای آزمایشی شهریار",
-                code = "GUEST0",
-                leaderId = NEIGHBOR_UID,
-                biome = VillageBiome.ZAGROS.key,
-                season = VillageSeason.SPRING.key,
-                weather = VillageWeather.SUNNY.key,
-                budget = 1500L,
-                publicPlotQuota = 6L,
-                publicPlotsAllocated = 3L,
-                taxRate = 5L,
-                memberCount = 2L
+            listOf(
+                RoadsideListing(
+                    id = "demo_ls1",
+                    villageId = GUEST_VILLAGE_ID,
+                    sellerId = DEMO_NEIGHBOR_1,
+                    sellerName = "سارا باغدار",
+                    itemKey = FarmItem.SAFFRON.key,
+                    quantity = 2L,
+                    priceCoins = 75L,
+                    status = "open"
+                ),
+                RoadsideListing(
+                    id = "demo_ls2",
+                    villageId = GUEST_VILLAGE_ID,
+                    sellerId = DEMO_NEIGHBOR_2,
+                    sellerName = "امیر نانوا",
+                    itemKey = FarmItem.BREAD.key,
+                    quantity = 2L,
+                    priceCoins = 68L,
+                    status = "open"
+                )
             )
         )
     }
 
-    var plots by remember {
-        mutableStateOf(
-            buildList {
-                for (y in 0L until 4L) {
-                    for (x in 0L until 4L) {
-                        val id = "plot_${x}_${y}"
-                        val plot = when {
-                            x == 0L && y == 0L -> Plot(
-                                id = id,
-                                villageId = GUEST_VILLAGE_ID,
-                                gridX = x,
-                                gridY = y,
-                                ownerId = GUEST_UID,
-                                ownerName = "مهمان شهریار",
-                                status = "owned",
-                                houseLevel = 1L,
-                                buildingType = BuildingType.HOUSE.key,
-                                buildingLevel = 1L,
-                                priceCoins = 100L
-                            )
-                            x == 0L && y == 1L -> Plot(
-                                id = id,
-                                villageId = GUEST_VILLAGE_ID,
-                                gridX = x,
-                                gridY = y,
-                                ownerId = GUEST_UID,
-                                ownerName = "مهمان شهریار",
-                                status = "owned",
-                                priceCoins = 115L
-                            )
-                            x == 1L && y == 0L -> Plot(
-                                id = id,
-                                villageId = GUEST_VILLAGE_ID,
-                                gridX = x,
-                                gridY = y,
-                                ownerId = NEIGHBOR_UID,
-                                ownerName = "همسایه باغدار",
-                                status = "owned",
-                                cropType = CropType.WHEAT.key,
-                                plantedAtMs = System.currentTimeMillis() - 10_000L,
-                                readyAtMs = System.currentTimeMillis() + 60_000L,
-                                watered = false,
-                                priceCoins = 115L
-                            )
-                            else -> Plot(
-                                id = id,
-                                villageId = GUEST_VILLAGE_ID,
-                                gridX = x,
-                                gridY = y,
-                                status = "empty_public",
-                                priceCoins = 100L + (x + y) * 15L
-                            )
-                        }
-                        add(plot)
-                    }
-                }
-            }
-        )
-    }
+    var visitingId by remember { mutableStateOf<String?>(null) }
+    var truckSeq by remember { mutableIntStateOf(0) }
+    var feedback by remember { mutableStateOf<FeedbackBanner?>(null) }
 
     val notifications = remember {
         listOf(
             VillageNotification(
-                id = "guest_n1",
+                id = "guest_info",
                 villageId = GUEST_VILLAGE_ID,
                 recipientId = GUEST_UID,
-                title = "خوش آمدید به حالت مهمان آفلاین",
-                body = "می‌توانید خرید زمین، کاشت، برداشت، ارتقای خانه و کمک به همسایه را به‌صورت محلی امتحان کنید. برای ذخیره ابری و بازی آنلاین، با گوگل وارد شوید.",
-                category = "welcome"
+                title = "حالت مهمان آفلاین",
+                body = "همه امکانات مزرعه و بازدید از مزرعه همسایه‌های نمونه فعال است. برای بازی آنلاین با بازیکنان واقعی، با گوگل وارد شوید."
             )
         )
     }
 
-    var feedback by remember { mutableStateOf<FeedbackBanner?>(null) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
-        Surface(
-            color = SaffronContainer,
-            border = BorderStroke(1.dp, SaffronGold.copy(alpha = 0.35f)),
-            shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                androidx.compose.material3.Icon(
-                    Icons.Rounded.CloudOff,
-                    contentDescription = null,
-                    tint = SaffronGold
+    HayDayFarmScreen(
+        user = guestUser,
+        myFarm = myFarm,
+        allFarms = listOf(myFarm, neighbor1, neighbor2),
+        visitingFarmerId = visitingId,
+        roadsideListings = listings,
+        notifications = notifications,
+        feedback = feedback,
+        truckDispatchSeq = truckSeq,
+        isGuest = true,
+        onDismissFeedback = { feedback = null },
+        onPlantBatch = { ids, crop ->
+            val now = System.currentTimeMillis()
+            val targets = myFarm.fields.filter { it.id in ids && it.isEmpty }
+            val cost = crop.seedCost * targets.size
+            if (targets.isEmpty()) return@HayDayFarmScreen
+            if (guestUser.coins < cost) {
+                feedback = FeedbackBanner("سکه کافی نیست ($cost سکه).", true)
+            } else {
+                val targetSet = targets.map { it.id }.toSet()
+                myFarm = myFarm.withUpdates(
+                    fields = myFarm.fields.map {
+                        if (it.id in targetSet) it.copy(cropKey = crop.key, plantedAtMs = now, readyAtMs = now + crop.growDurationMs) else it
+                    },
+                    xpDelta = 3L * targets.size
                 )
-                Text(
-                    text = "حالت مهمان (آفلاین روی دستگاه — بدون ذخیره ابری)",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = onExitToAuth,
-                    modifier = Modifier.testTag("guest_exit_to_login_button")
-                ) {
-                    Text("ورود آنلاین", color = TurquoisePrimary, fontWeight = FontWeight.Bold)
-                }
+                guestUser = guestUser.copy(coins = guestUser.coins - cost, xp = guestUser.xp + 3L * targets.size)
+                feedback = FeedbackBanner("${targets.size} زمین ${crop.labelFa} کاشته شد!", false)
             }
-        }
-
-        AnimatedVisibility(visible = feedback != null) {
-            feedback?.let { banner ->
-                FeedbackToastCard(
-                    banner = banner,
-                    onDismiss = { feedback = null },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+        },
+        onHarvestBatch = { ids ->
+            val now = System.currentTimeMillis()
+            val targets = myFarm.fields.filter { it.id in ids && it.isReady(now) }
+            if (targets.isEmpty()) return@HayDayFarmScreen
+            val inv = myFarm.inventory.toMutableMap()
+            var xpGain = 0L
+            val targetSet = targets.map { it.id }.toSet()
+            targets.forEach { f ->
+                val c = f.crop ?: return@forEach
+                inv[c.key] = (inv[c.key] ?: 0L) + if (f.watered) 3L else 2L
+                xpGain += c.xpReward
             }
-        }
-
-        Box(modifier = Modifier.weight(1f)) {
-            VillageHomeScreen(
-                user = guestUser,
-                village = guestVillage,
-                plots = plots,
-                notifications = notifications,
-                onPlant = { plot, crop ->
-                    EconomyValidator.canPlant(crop, plot, guestUser.coins, guestUser.energy)
-                        .onFailure { err -> feedback = FeedbackBanner(err.message ?: "خطا در کاشت", true) }
-                        .onSuccess {
-                            val now = System.currentTimeMillis()
-                            guestUser = guestUser.copy(
-                                coins = guestUser.coins - crop.seedCost,
-                                energy = guestUser.energy - crop.energyCost,
-                                xp = guestUser.xp + 5L
-                            )
-                            plots = plots.map {
-                                if (it.id == plot.id) it.copy(
-                                    cropType = crop.key,
-                                    plantedAtMs = now,
-                                    readyAtMs = now + crop.growDurationMs,
-                                    watered = false
-                                ) else it
-                            }
-                            feedback = FeedbackBanner("${crop.labelFa} در حالت مهمان کاشته شد.", false)
-                        }
+            myFarm = myFarm.withUpdates(
+                inventory = inv,
+                fields = myFarm.fields.map {
+                    if (it.id in targetSet) it.copy(cropKey = "none", plantedAtMs = 0L, readyAtMs = 0L, watered = false) else it
                 },
-                onHarvest = { plot ->
-                    val crop = plot.parsedCrop
-                    if (crop == CropType.NONE || !plot.readyForHarvest()) {
-                        feedback = FeedbackBanner("محصول هنوز آماده برداشت نیست.", true)
-                    } else {
-                        guestUser = guestUser.copy(
-                            coins = guestUser.coins + crop.harvestCoins,
-                            score = guestUser.score + crop.harvestScore,
-                            xp = guestUser.xp + crop.harvestXp,
-                            wheat = guestUser.wheat + if (crop == CropType.WHEAT) crop.harvestYield else 0L,
-                            saffron = guestUser.saffron + if (crop == CropType.SAFFRON) crop.harvestYield else 0L,
-                            olive = guestUser.olive + if (crop == CropType.OLIVE) crop.harvestYield else 0L,
-                            pomegranate = guestUser.pomegranate + if (crop == CropType.POMEGRANATE) crop.harvestYield else 0L
-                        )
-                        plots = plots.map {
-                            if (it.id == plot.id) it.copy(
-                                cropType = CropType.NONE.key,
-                                plantedAtMs = 0L,
-                                readyAtMs = 0L,
-                                watered = false
-                            ) else it
-                        }
-                        feedback = FeedbackBanner("+${crop.harvestCoins} سکه و +${crop.harvestScore} امتیاز برداشت شد.", false)
-                    }
-                },
-                onHelpNeighbor = { plot ->
-                    if (plot.watered) {
-                        feedback = FeedbackBanner("این مزرعه قبلاً آبیاری شده است.", true)
-                    } else {
-                        guestUser = guestUser.copy(
-                            coins = guestUser.coins + 12L,
-                            score = guestUser.score + 10L,
-                            xp = guestUser.xp + 8L,
-                            energy = (guestUser.energy - 5L).coerceAtLeast(0L)
-                        )
-                        plots = plots.map {
-                            if (it.id == plot.id) it.copy(watered = true) else it
-                        }
-                        feedback = FeedbackBanner("مزرعه همسایه آبیاری شد (+۱۲ سکه، +۱۰ امتیاز).", false)
-                    }
-                },
-                onPurchasePlot = { plot ->
-                    EconomyValidator.canPurchasePlot(plot, plots, guestUser.coins)
-                        .onFailure { err -> feedback = FeedbackBanner(err.message ?: "خطا در خرید زمین", true) }
-                        .onSuccess {
-                            guestUser = guestUser.copy(
-                                coins = guestUser.coins - plot.priceCoins,
-                                score = guestUser.score + 12L,
-                                xp = guestUser.xp + 15L
-                            )
-                            guestVillage = guestVillage.copy(budget = guestVillage.budget + plot.priceCoins)
-                            plots = plots.map {
-                                if (it.id == plot.id) it.copy(
-                                    ownerId = GUEST_UID,
-                                    ownerName = "مهمان شهریار",
-                                    status = "owned"
-                                ) else it
-                            }
-                            feedback = FeedbackBanner("قطعه زمین (${plot.gridX + 1}، ${plot.gridY + 1}) خریداری شد.", false)
-                        }
-                },
-                onUpgradeHouse = {
-                    EconomyValidator.canUpgradeHouse(guestUser.houseLevel, guestUser.coins)
-                        .onFailure { err -> feedback = FeedbackBanner(err.message ?: "خطا در ارتقای خانه", true) }
-                        .onSuccess { cost ->
-                            val nextLevel = guestUser.houseLevel + 1L
-                            guestUser = guestUser.copy(
-                                coins = guestUser.coins - cost,
-                                houseLevel = nextLevel,
-                                score = guestUser.score + 20L,
-                                xp = guestUser.xp + 25L
-                            )
-                            plots = plots.map {
-                                if (it.ownerId == GUEST_UID && it.houseLevel > 0L) {
-                                    it.copy(houseLevel = nextLevel, buildingLevel = if (it.parsedBuilding == BuildingType.HOUSE) nextLevel else it.buildingLevel)
-                                } else it
-                            }
-                            feedback = FeedbackBanner("خانه به سطح $nextLevel ارتقا یافت.", false)
-                        }
-                },
-                onPlaceBuilding = { plot, building ->
-                    when {
-                        building == BuildingType.NONE ->
-                            feedback = FeedbackBanner("نوع ساختمان معتبر نیست.", true)
-                        plot.ownerId != GUEST_UID ->
-                            feedback = FeedbackBanner("فقط روی زمین‌های خودتان می‌توانید ساختمان بسازید.", true)
-                        !plot.isEmptyBuildable ->
-                            feedback = FeedbackBanner("این زمین خالی نیست.", true)
-                        guestUser.coins < building.buildCost ->
-                            feedback = FeedbackBanner("برای ساخت ${building.labelFa} به ${building.buildCost} سکه نیاز است.", true)
-                        else -> {
-                            guestUser = guestUser.copy(
-                                coins = guestUser.coins - building.buildCost,
-                                score = guestUser.score + building.buildScore,
-                                xp = guestUser.xp + building.buildXp,
-                                houseLevel = if (building == BuildingType.HOUSE) maxOf(guestUser.houseLevel, plot.houseLevel + 1L) else guestUser.houseLevel
-                            )
-                            plots = plots.map {
-                                if (it.id == plot.id) it.copy(
-                                    buildingType = building.key,
-                                    buildingLevel = 1L,
-                                    houseLevel = if (building == BuildingType.HOUSE) (it.houseLevel + 1L).coerceAtMost(20L) else it.houseLevel
-                                ) else it
-                            }
-                            feedback = FeedbackBanner("${building.labelFa} در حالت مهمان ساخته شد.", false)
-                        }
-                    }
-                },
-                onUpgradeBuilding = { plot ->
-                    val building = plot.effectiveBuilding
-                    val currentLevel = plot.effectiveBuildingLevel.coerceAtLeast(1L)
-                    val cost = building.upgradeCost(currentLevel)
-                    when {
-                        building == BuildingType.NONE ->
-                            feedback = FeedbackBanner("ساختمانی برای ارتقا وجود ندارد.", true)
-                        plot.ownerId != GUEST_UID ->
-                            feedback = FeedbackBanner("فقط ساختمان‌های خودتان قابل ارتقا هستند.", true)
-                        currentLevel >= building.maxLevel ->
-                            feedback = FeedbackBanner("${building.labelFa} به حداکثر سطح رسیده است.", true)
-                        guestUser.coins < cost ->
-                            feedback = FeedbackBanner("سکه کافی برای ارتقای ${building.labelFa} ندارید ($cost سکه).", true)
-                        else -> {
-                            val nextLevel = currentLevel + 1L
-                            guestUser = guestUser.copy(
-                                coins = guestUser.coins - cost,
-                                score = guestUser.score + 24L,
-                                xp = guestUser.xp + 28L
-                            )
-                            plots = plots.map {
-                                if (it.id == plot.id) it.copy(
-                                    buildingType = building.key,
-                                    buildingLevel = nextLevel,
-                                    landLevel = (it.landLevel + 1L).coerceAtMost(10L)
-                                ) else it
-                            }
-                            feedback = FeedbackBanner("${building.labelFa} به سطح $nextLevel ارتقا یافت.", false)
-                        }
-                    }
-                },
-                onSwapPlots = { source, target ->
-                    if (source.plotDocId == target.plotDocId) {
-                        feedback = FeedbackBanner("مبدأ و مقصد یکی هستند.", true)
-                    } else if (source.ownerId != GUEST_UID || target.ownerId != GUEST_UID) {
-                        feedback = FeedbackBanner("جابه‌جایی فقط بین زمین‌های خودتان مجاز است.", true)
-                    } else {
-                        plots = plots.map { p ->
-                            when (p.plotDocId) {
-                                source.plotDocId -> p.copy(
-                                    cropType = target.cropType,
-                                    plantedAtMs = target.plantedAtMs,
-                                    readyAtMs = target.readyAtMs,
-                                    watered = target.watered,
-                                    houseLevel = target.houseLevel,
-                                    landLevel = target.landLevel,
-                                    buildingType = target.buildingType,
-                                    buildingLevel = target.buildingLevel,
-                                    swappedWith = target.plotDocId
-                                )
-                                target.plotDocId -> p.copy(
-                                    cropType = source.cropType,
-                                    plantedAtMs = source.plantedAtMs,
-                                    readyAtMs = source.readyAtMs,
-                                    watered = source.watered,
-                                    houseLevel = source.houseLevel,
-                                    landLevel = source.landLevel,
-                                    buildingType = source.buildingType,
-                                    buildingLevel = source.buildingLevel,
-                                    swappedWith = source.plotDocId
-                                )
-                                else -> p
-                            }
-                        }
-                        feedback = FeedbackBanner("مکان ساختمان و مزرعه در حالت مهمان جابه‌جا شد.", false)
-                    }
-                }
+                xpDelta = xpGain
             )
-        }
-    }
+            guestUser = guestUser.copy(score = guestUser.score + 3L * targets.size, xp = guestUser.xp + xpGain)
+            feedback = FeedbackBanner("${targets.size} زمین برداشت شد (+$xpGain XP)!", false)
+        },
+        onPenClick = { pen ->
+            val now = System.currentTimeMillis()
+            val inv = myFarm.inventory.toMutableMap()
+            when (pen.effectiveStatus(now)) {
+                "ready" -> {
+                    val prod = pen.kind.productItem
+                    inv[prod.key] = (inv[prod.key] ?: 0L) + pen.kind.productYield
+                    myFarm = myFarm.withUpdates(
+                        inventory = inv,
+                        pens = myFarm.pens.map { if (it.id == pen.id) it.copy(status = "hungry", readyAtMs = 0L) else it },
+                        xpDelta = prod.xpReward
+                    )
+                    guestUser = guestUser.copy(score = guestUser.score + 5L, xp = guestUser.xp + prod.xpReward)
+                    feedback = FeedbackBanner("${pen.kind.productYield} ${prod.labelFa} جمع‌آوری شد!", false)
+                }
+                "hungry" -> {
+                    val feed = pen.kind.feedItem
+                    val have = myFarm.countOf(feed)
+                    if (have < 1L) {
+                        feedback = FeedbackBanner("${feed.labelFa} ندارید — از آسیاب بسازید.", true)
+                    } else {
+                        inv[feed.key] = have - 1L
+                        myFarm = myFarm.withUpdates(
+                            inventory = inv,
+                            pens = myFarm.pens.map { if (it.id == pen.id) it.copy(status = "producing", readyAtMs = now + pen.kind.produceDurationMs) else it },
+                            xpDelta = 4L
+                        )
+                        feedback = FeedbackBanner("به ${pen.kind.labelFa} غذا داده شد!", false)
+                    }
+                }
+                else -> feedback = FeedbackBanner("${pen.kind.labelFa} در حال تولید است...", false)
+            }
+        },
+        onQueueRecipe = { rec ->
+            if (rec.inputs.any { (i, q) -> myFarm.countOf(i) < q }) {
+                feedback = FeedbackBanner("مواد اولیه کافی نیست.", true)
+            } else {
+                val inv = myFarm.inventory.toMutableMap()
+                rec.inputs.forEach { (i, q) -> inv[i.key] = (inv[i.key] ?: 0L) - q }
+                val now = System.currentTimeMillis()
+                myFarm = myFarm.withUpdates(
+                    inventory = inv,
+                    machines = myFarm.machines.map { m ->
+                        if (m.kind == rec.machine) {
+                            val start = maxOf(now, m.queue.maxOfOrNull { it.readyAtMs } ?: now)
+                            m.copy(queue = m.queue + MachineQueueItem(rec.id, start, start + rec.durationMs))
+                        } else m
+                    },
+                    xpDelta = 3L
+                )
+                feedback = FeedbackBanner("${rec.labelFa} در صف تولید قرار گرفت!", false)
+            }
+        },
+        onCollectMachineReady = { kind ->
+            val now = System.currentTimeMillis()
+            val m = myFarm.machines.firstOrNull { it.kind == kind } ?: return@HayDayFarmScreen
+            val (ready, left) = m.queue.partition { it.isReady(now) }
+            if (ready.isEmpty()) return@HayDayFarmScreen
+            val inv = myFarm.inventory.toMutableMap()
+            var xpGain = 0L
+            ready.forEach { qi ->
+                val r = FarmCatalog.recipeById(qi.recipeId) ?: return@forEach
+                inv[r.output.key] = (inv[r.output.key] ?: 0L) + r.outputQty
+                xpGain += r.xp
+            }
+            myFarm = myFarm.withUpdates(
+                inventory = inv,
+                machines = myFarm.machines.map { if (it.kind == kind) it.copy(queue = left) else it },
+                xpDelta = xpGain
+            )
+            guestUser = guestUser.copy(score = guestUser.score + 6L * ready.size, xp = guestUser.xp + xpGain)
+            feedback = FeedbackBanner("${ready.size} محصول از ${kind.labelFa} برداشته شد!", false)
+        },
+        onDeliverOrder = { order ->
+            val item = order.item ?: return@HayDayFarmScreen
+            val have = myFarm.countOf(item)
+            if (have < order.quantity) {
+                feedback = FeedbackBanner("موجودی ${item.labelFa} کافی نیست.", true)
+            } else {
+                val inv = myFarm.inventory.toMutableMap()
+                inv[item.key] = have - order.quantity
+                val repl = FarmDefaults.randomOrder(System.currentTimeMillis())
+                myFarm = myFarm.withUpdates(
+                    inventory = inv,
+                    orders = myFarm.orders.map { if (it.id == order.id) repl else it },
+                    xpDelta = order.xpReward
+                )
+                guestUser = guestUser.copy(coins = guestUser.coins + order.coinReward, score = guestUser.score + 15L, xp = guestUser.xp + order.xpReward)
+                truckSeq += 1
+                feedback = FeedbackBanner("کامیون ارسال شد (+${order.coinReward} سکه)!", false)
+            }
+        },
+        onWaterNeighborField = { fieldId ->
+            val target = visitingId ?: return@HayDayFarmScreen
+            when (target) {
+                DEMO_NEIGHBOR_1 -> neighbor1 = neighbor1.withUpdates(
+                    fields = neighbor1.fields.map { if (it.id == fieldId) it.copy(watered = true) else it }
+                )
+                DEMO_NEIGHBOR_2 -> neighbor2 = neighbor2.withUpdates(
+                    fields = neighbor2.fields.map { if (it.id == fieldId) it.copy(watered = true) else it }
+                )
+            }
+            guestUser = guestUser.copy(coins = guestUser.coins + 15L, score = guestUser.score + 8L, xp = guestUser.xp + 10L)
+            feedback = FeedbackBanner("زمین همسایه آبیاری شد (+۱۵ سکه و +۱۰ XP)!", false)
+        },
+        onLikeNeighbor = {
+            when (visitingId) {
+                DEMO_NEIGHBOR_1 -> neighbor1 = neighbor1.copy(likes = neighbor1.likes + 1L)
+                DEMO_NEIGHBOR_2 -> neighbor2 = neighbor2.copy(likes = neighbor2.likes + 1L)
+            }
+            feedback = FeedbackBanner("مزرعه همسایه لایک شد!", false)
+        },
+        onCreateListing = { item, qty, price ->
+            val have = myFarm.countOf(item)
+            if (have < qty) {
+                feedback = FeedbackBanner("موجودی کافی نیست.", true)
+            } else {
+                val inv = myFarm.inventory.toMutableMap()
+                inv[item.key] = have - qty
+                myFarm = myFarm.withUpdates(inventory = inv)
+                listings = listOf(
+                    RoadsideListing(
+                        id = "gl_${UUID.randomUUID().toString().take(8)}",
+                        villageId = GUEST_VILLAGE_ID,
+                        sellerId = GUEST_UID,
+                        sellerName = "مهمان شهریار",
+                        itemKey = item.key,
+                        quantity = qty,
+                        priceCoins = price,
+                        status = "open"
+                    )
+                ) + listings
+                feedback = FeedbackBanner("کالا در غرفه فروش قرار گرفت!", false)
+            }
+        },
+        onBuyListing = { ls ->
+            val item = ls.item ?: return@HayDayFarmScreen
+            if (guestUser.coins < ls.priceCoins) {
+                feedback = FeedbackBanner("سکه کافی نیست.", true)
+            } else {
+                val inv = myFarm.inventory.toMutableMap()
+                inv[item.key] = (inv[item.key] ?: 0L) + ls.quantity
+                myFarm = myFarm.withUpdates(inventory = inv, xpDelta = 5L)
+                guestUser = guestUser.copy(coins = guestUser.coins - ls.priceCoins, score = guestUser.score + 5L)
+                listings = listings.map { if (it.id == ls.id) it.copy(status = "sold") else it }
+                feedback = FeedbackBanner("${ls.quantity}× ${item.labelFa} خریداری شد!", false)
+            }
+        },
+        onVisitNeighbor = { id -> visitingId = id },
+        onReturnHome = { visitingId = null },
+        onExitGuest = onExitToAuth
+    )
 }
