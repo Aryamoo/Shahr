@@ -94,9 +94,9 @@ npm install
 npm run dev
 ```
 
-برای انتشار خودکار روی **GitHub Pages** (ورک‌فلوی `.github/workflows/deploy-web-admin.yml`):
+برای انتشار خودکار روی **GitHub Pages** (ورک‌فلوی `.github/workflows/deploy-web-admin.yml` — نیازمند مخزن Public در پلن رایگان GitHub):
 1. در تنظیمات مخزن GitHub، بخش **Pages** را روی **GitHub Actions** قرار دهید.
-2. مقادیر عمومی `VITE_FIREBASE_API_KEY`، `VITE_FIREBASE_AUTH_DOMAIN`، `VITE_FIREBASE_PROJECT_ID`، `VITE_FIREBASE_STORAGE_BUCKET`، `VITE_FIREBASE_MESSAGING_SENDER_ID`، `VITE_FIREBASE_APP_ID`، `VITE_FIRESTORE_DATABASE_ID` و `VITE_FIREBASE_APPCHECK_SITE_KEY` را در GitHub Secrets ثبت کنید.
+2. مقادیر عمومی `VITE_FIREBASE_API_KEY`، `VITE_FIREBASE_AUTH_DOMAIN`، `VITE_FIREBASE_PROJECT_ID`، `VITE_FIREBASE_STORAGE_BUCKET`، `VITE_FIREBASE_MESSAGING_SENDER_ID`، `VITE_FIREBASE_APP_ID`، `VITE_FIRESTORE_DATABASE_ID` و (اختیاری) `VITE_FIREBASE_APPCHECK_SITE_KEY` را در GitHub Secrets ثبت کنید.
 3. دامنه GitHub Pages (مثلاً `username.github.io`) را در **Firebase Console > Authentication > Settings > Authorized domains** اضافه کنید.
 
 ### پ) فعال‌سازی کامل Firebase App Check

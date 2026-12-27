@@ -249,11 +249,19 @@ private fun AuthenticatedVillageShell(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.AdminPanelSettings,
-                    title = "خطا در اتصال به سرور",
-                    subtitle = state.message
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    EmptyStateCard(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        title = "خطا در اتصال به سرور",
+                        subtitle = state.message
+                    )
+                    androidx.compose.material3.OutlinedButton(onClick = onSignOut) {
+                        Text("خروج و ورود دوباره")
+                    }
+                }
             }
         }
         is UiState.Success -> {
@@ -262,10 +270,40 @@ private fun AuthenticatedVillageShell(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val banner = feedback
+                        if (banner != null && banner.isError) {
+                            EmptyStateCard(
+                                icon = Icons.Rounded.AdminPanelSettings,
+                                title = "خطا در ساخت یا دریافت پروفایل",
+                                subtitle = banner.message
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                androidx.compose.material3.Button(
+                                    onClick = viewModel::retryEnsureProfile,
+                                    enabled = !busy
+                                ) {
+                                    Text(if (busy) "در حال تلاش..." else "تلاش مجدد")
+                                }
+                                androidx.compose.material3.OutlinedButton(onClick = onSignOut) {
+                                    Text("خروج")
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text("در حال آماده‌سازی پروفایل شهروند...", style = MaterialTheme.typography.bodyMedium)
+                            androidx.compose.material3.TextButton(onClick = onSignOut) {
+                                Text("بازگشت به صفحه ورود")
+                            }
+                        }
+                    }
                 }
             } else if (profile.villageId.isBlank() || village == null) {
                 VillageOnboardingScreen(

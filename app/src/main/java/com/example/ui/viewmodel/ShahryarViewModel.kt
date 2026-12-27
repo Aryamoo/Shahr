@@ -194,9 +194,18 @@ class ShahryarViewModel(
         }.toSafeList()
 
     init {
+        retryEnsureProfile()
+    }
+
+    fun retryEnsureProfile() {
         viewModelScope.launch {
-            repo.ensureUserProfile().onFailure { err ->
-                postError(friendlyPersianError(err))
+            _busy.value = true
+            try {
+                repo.ensureUserProfile()
+                    .onSuccess { clearFeedback() }
+                    .onFailure { err -> postError(friendlyPersianError(err)) }
+            } finally {
+                _busy.value = false
             }
         }
     }
